@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'api/api_http_remote.dart';
 import 'api/model_wait.dart';
 import 'api/native_cache_dirs.dart';
+import 'api/python_ai_engine.dart';
 import 'server_token_client.dart';
 import 'titofy_backend_client.dart';
 import 'titofy_native_bridge.dart';
@@ -24,6 +25,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   final http.Client _client = ServerTokenClient();
   late final ApiHttpRemote _http = ApiHttpRemote(_client, () => _baseUrl);
   TitofyNativeBridge? _native;
+  final PythonAiEngine _py = PythonAiEngine(); // motor de IA opcional (híbrido)
 
   bool _isOnline = false;
   final bool _isStartingBackend = false;
@@ -46,6 +48,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   }
 
   Future<void> _initBackend() async {
+    unawaited(_py.start().then((_) => notifyListeners()));
     _native = TitofyNativeBridge.tryInstance();
     if (_native != null) {
       await _configureNativeCacheDirs();
@@ -154,10 +157,17 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
       'force': force,
     };
 
+    if (const {'ai_only', 'hybrid', 'online_align'}.contains(mode)) {
+      final r = await _py.tryResolve(payload);
+      if (r.handled) return r.data;
+    }
     if (_native != null) {
       try {
         return await TitofyNativeBridge.resolveLyricsAsync(payload);
       } catch (e) {
+        // "Sin letra" no es un fallo: devolver null permite a los llamadores
+        // continuar con el fallback (p. ej. Whisper local en el diálogo híbrido).
+        if (e.toString().contains('No se encontraron letras')) return null;
         debugPrint('[ApiService/Rust] Error en resolveLyrics: $e');
         rethrow;
       }
@@ -226,7 +236,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
     String model = 'small',
     String language = 'es',
     String? outputPath,
-    bool wordMode = true,
+    bool wordMode = false,
   }) async {
     final payload = {
       'audio_path': audioPath,
@@ -235,6 +245,8 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
       'output_path': outputPath,
       'word_mode': wordMode,
     };
+    final pyId = await _py.tryStartTask('/transcribe', payload, 'transcribe');
+    if (pyId != null) return pyId;
     if (_native != null) {
       try {
         final data = _native!.startTranscribeSync(payload);
@@ -263,6 +275,8 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
       'language': language,
       'output_path': outputPath,
     };
+    final pyId = await _py.tryStartTask('/align', payload, 'align');
+    if (pyId != null) return pyId;
     if (_native != null) {
       try {
         final data = _native!.startAlignSync(payload);
@@ -278,6 +292,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   // ── /status/{id} ──────────────────────────────────────────────────────────
   @override
   Future<Map<String, dynamic>?> status(String taskId) async {
+    if (_py.owns(taskId)) return _py.remote.status(taskId);
     if (_native != null) {
       try {
         return _native!.taskStatusSync(taskId);
@@ -313,6 +328,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   // ── /models ───────────────────────────────────────────────────────────────
   @override
   Future<List<Map<String, dynamic>>> getModels() async {
+    if (_py.isReady) return _py.remote.getModels();
     if (_native != null) {
       try {
         final data = _native!.listModelsSync();
@@ -329,6 +345,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   // ── /models/preload ───────────────────────────────────────────────────────
   @override
   Future<bool> preloadModel(String model) async {
+    if (_py.isReady) return _py.remote.preloadModel(model, _setError);
     if (_native != null) {
       try {
         final init = _native!.preloadModelSync(model);
@@ -360,6 +377,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   @override
   void dispose() {
     _healthTimer?.cancel();
+    _py.stop();
     _client.close();
     super.dispose();
   }

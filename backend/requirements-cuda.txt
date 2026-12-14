@@ -1,0 +1,4 @@
+# Aceleración GPU NVIDIA para el motor Python (opcional, ~1.5 GB). Solo con tarjeta NVIDIA.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cuda-nvrtc-cu12

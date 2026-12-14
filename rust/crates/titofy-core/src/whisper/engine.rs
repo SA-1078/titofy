@@ -6,6 +6,7 @@
 mod config;
 mod inference;
 mod loader;
+mod loops;
 mod transcribe;
 mod words;
 

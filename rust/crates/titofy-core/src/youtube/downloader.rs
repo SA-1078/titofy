@@ -15,6 +15,44 @@ use serde_json::Value;
 use crate::youtube::extractor::is_valid_youtube_id;
 use crate::youtube::{ytdlp, YouTubeDownloadResult, YouTubeStreamResult};
 
+/// Selectores de formato de audio, de más a menos estricto. `None` = sin `-f`
+/// (selección por defecto de yt-dlp), último recurso para versiones antiguas.
+const FORMAT_CHAIN: [Option<&str>; 3] = [
+    Some("bestaudio[ext=m4a]/bestaudio/best"),
+    Some("ba*/b"),
+    None,
+];
+
+fn fmt_args(fmt: Option<&str>) -> Vec<std::ffi::OsString> {
+    match fmt {
+        Some(f) => ytdlp::os_args(["-f", f]),
+        None => Vec::new(),
+    }
+}
+
+const OUTDATED_HINT: &str =
+    "\n(Si persiste, actualiza yt-dlp: `yt-dlp -U`, `pipx upgrade yt-dlp` o descarga la última versión de github.com/yt-dlp/yt-dlp/releases)";
+
+/// Ejecuta yt-dlp probando la cadena de formatos mientras falle con
+/// "Requested format is not available" (típico de yt-dlp desactualizado).
+async fn run_with_format_fallback(
+    build: impl Fn(Option<&str>) -> Vec<std::ffi::OsString>,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output> {
+    let mut last = None;
+    for fmt in FORMAT_CHAIN {
+        let out = ytdlp::run_yt_dlp(&build(fmt), timeout).await?;
+        if out.status.success()
+            || !ytdlp::stderr_text(&out).contains("Requested format is not available")
+        {
+            return Ok(out);
+        }
+        log::warn!("yt-dlp: formato {fmt:?} no disponible, probando el siguiente");
+        last = Some(out);
+    }
+    Ok(last.expect("FORMAT_CHAIN no está vacía"))
+}
+
 /// Obtiene la URL CDN directa de audio para reproducción en streaming vía `media_kit`.
 pub async fn get_youtube_audio_stream_url(video_id: &str) -> Result<YouTubeStreamResult> {
     let clean_id = video_id.trim_start_matches("youtube:").trim();
@@ -24,18 +62,20 @@ pub async fn get_youtube_audio_stream_url(video_id: &str) -> Result<YouTubeStrea
 
     let url = format!("https://www.youtube.com/watch?v={clean_id}");
 
-    let out = ytdlp::run_yt_dlp(
-        &ytdlp::os_args([
-            "-f",
-            "bestaudio[ext=m4a]/bestaudio/best",
-            "--dump-single-json",
-            "--no-playlist",
-            "--no-warnings",
-            "--skip-download",
-            "--socket-timeout",
-            "15",
-            url.as_str(),
-        ]),
+    let out = run_with_format_fallback(
+        |fmt| {
+            let mut a = fmt_args(fmt);
+            a.extend(ytdlp::os_args([
+                "--dump-single-json",
+                "--no-playlist",
+                "--no-warnings",
+                "--skip-download",
+                "--socket-timeout",
+                "15",
+                url.as_str(),
+            ]));
+            a
+        },
         ytdlp::QUICK_TIMEOUT,
     )
     .await
@@ -43,8 +83,9 @@ pub async fn get_youtube_audio_stream_url(video_id: &str) -> Result<YouTubeStrea
 
     if !out.status.success() {
         bail!(
-            "yt-dlp no pudo resolver el flujo de audio: {}",
-            ytdlp::stderr_text(&out)
+            "yt-dlp no pudo resolver el flujo de audio: {}{}",
+            ytdlp::stderr_text(&out),
+            OUTDATED_HINT
         );
     }
 
@@ -97,25 +138,32 @@ pub async fn download_youtube_audio_track(
     );
     let url = format!("https://www.youtube.com/watch?v={clean_id}");
 
-    let mut args = ytdlp::os_args(["-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best", "-o"]);
-    args.push(out_template.into());
-    args.extend(ytdlp::os_args([
-        "--no-playlist",
-        "--no-warnings",
-        "--socket-timeout",
-        "30",
-        "--print",
-        "after_move:filepath",
-        url.as_str(),
-    ]));
-    let out = ytdlp::run_yt_dlp(&args, ytdlp::DOWNLOAD_TIMEOUT)
-        .await
-        .context("Error ejecutando yt-dlp para descarga")?;
+    let out = run_with_format_fallback(
+        |fmt| {
+            let mut args = fmt_args(fmt);
+            args.extend(ytdlp::os_args(["-o"]));
+            args.push(out_template.clone().into());
+            args.extend(ytdlp::os_args([
+                "--no-playlist",
+                "--no-warnings",
+                "--socket-timeout",
+                "30",
+                "--print",
+                "after_move:filepath",
+                url.as_str(),
+            ]));
+            args
+        },
+        ytdlp::DOWNLOAD_TIMEOUT,
+    )
+    .await
+    .context("Error ejecutando yt-dlp para descarga")?;
 
     if !out.status.success() {
         bail!(
-            "Error descargando audio de YouTube: {}",
-            ytdlp::stderr_text(&out)
+            "Error descargando audio de YouTube: {}{}",
+            ytdlp::stderr_text(&out),
+            OUTDATED_HINT
         );
     }
 
