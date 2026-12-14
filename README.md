@@ -97,8 +97,8 @@ titofy/
 ### Windows
 1. Instala [Rust](https://rustup.rs), [Flutter](https://docs.flutter.dev/get-started/install/windows/desktop), Visual Studio Build Tools (carga «Desarrollo para el escritorio con C++»), el [Vulkan SDK](https://vulkan.lunarg.com) y [Python 3.10+](https://www.python.org/downloads/) (marca *Add to PATH*).
 2. `git clone https://github.com/SA-1078/titofy.git`, entra en la carpeta y `git checkout 3.2`.
-3. Compila e instala con `INSTALADORES\windows\instalar_windows.ps1`.
-4. Para el motor de IA Python (opcional; sin él se usa Rust), en `backend\`:
+3. Compila e instala con `INSTALADORES\windows\instalar_windows.ps1` (también prepara el motor de IA Python si encuentra `python`).
+4. Para hacerlo a mano (opcional; sin Python se usa Rust), en `backend\`:
    ```bat
    python -m venv .venv
    .venv\Scripts\pip install -r requirements-ai.txt
