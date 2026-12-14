@@ -16,6 +16,8 @@ import 'components/music_playlists_grid.dart';
 import 'components/music_top_charts_section.dart';
 import 'components/music_folder_status.dart';
 import 'components/music_floating_track_button.dart';
+import '../../core/utils/search_match.dart';
+import 'youtube_search/youtube_search_panel.dart';
 
 export 'components/music_top_bar.dart';
 export 'components/music_album_carousel.dart';
@@ -99,12 +101,7 @@ class _MusicPageState extends State<MusicPage> {
     final mood = _selectedMood;
 
     final filtered = library.tracks.where((t) {
-      if (effectiveQuery.isNotEmpty) {
-        final matches = t.title.toLowerCase().contains(effectiveQuery) ||
-            t.artist.toLowerCase().contains(effectiveQuery) ||
-            t.album.toLowerCase().contains(effectiveQuery);
-        if (!matches) return false;
-      }
+      if (!matchesSearch(effectiveQuery, [t.title, t.artist, t.album])) return false;
       if (mood == 'all') return true;
       final fullText = '${t.title} ${t.artist} ${t.album}'.toLowerCase();
       if (mood == 'chill') return fullText.contains('chill') || fullText.contains('slow') || fullText.contains('sunset') || fullText.contains('relax');
@@ -130,6 +127,17 @@ class _MusicPageState extends State<MusicPage> {
     for (final t in library.tracks) {
       final key = (t.album.isNotEmpty && t.album != 'Álbum local') ? t.album : t.artist;
       albumGroups.putIfAbsent(key, () => []).add(t);
+    }
+
+    // Búsqueda sin coincidencias locales: pantalla limpia centrada en YouTube.
+    if (effectiveQuery.isNotEmpty && filtered.isEmpty) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Padding(
+          padding: const EdgeInsets.only(left: 28, right: 28, top: 14, bottom: 84),
+          child: YouTubeSearchPanel(query: library.searchQuery, loc: loc),
+        ),
+      );
     }
 
     return Scaffold(

@@ -89,7 +89,25 @@ async fn fetch_v1(client: &Client, artist: &str, title: &str) -> Option<String> 
         return None;
     }
     let data: V1Response = resp.json().await.ok()?;
-    data.lyrics.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    data.lyrics
+        .map(|s| strip_ovh_header(&s))
+        .filter(|s| !s.is_empty())
+}
+
+/// Quita la primera línea de relleno "Paroles de la chanson X par Y" que Lyrics.ovh antepone
+/// a muchas letras (no forma parte de la canción).
+pub(crate) fn strip_ovh_header(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (first, rest) = match trimmed.split_once('\n') {
+        Some((f, r)) => (f, r),
+        None => (trimmed, ""),
+    };
+    let low = first.trim().to_lowercase();
+    if low.starts_with("paroles de la chanson") && low.contains(" par ") {
+        rest.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 async fn fetch_suggest(
@@ -193,3 +211,6 @@ fn build_lyric_data(
         metadata: Default::default(),
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,11 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'api_service.dart';
 import '../models/lyric_line.dart';
 import 'lyrics/lrc_parser.dart';
+import 'lyrics/lrc_source.dart';
+import 'lyrics/lyric_index.dart';
 import 'lyrics/lyrics_cache_manager.dart';
 import 'lyrics/lyrics_ai_coordinator.dart';
 
 export '../models/lyric_line.dart';
 export 'lyrics/lrc_parser.dart';
+export 'lyrics/lrc_source.dart';
+export 'lyrics/lyric_index.dart';
 export 'lyrics/lyrics_cache_manager.dart';
 export 'lyrics/lyrics_ai_coordinator.dart';
 
@@ -19,6 +23,10 @@ class LyricsService extends ChangeNotifier {
 
   List<LyricLine> _lines = [];
   int _currentIndex = -1;
+  // Última posición de reproducción conocida: al cambiar las letras (p. ej.
+  // tras alinear) el índice activo se recalcula con ella, sin esperar al
+  // siguiente tick del reproductor.
+  Duration _lastPosition = Duration.zero;
   bool _isLoading = false;
   String _statusMessage = '';
   String? _sourceType; // 'online', 'hybrid', 'local_ai', 'local_file'
@@ -53,11 +61,9 @@ class LyricsService extends ChangeNotifier {
 
   /// Actualiza la línea activa según la posición de reproducción
   void updatePosition(Duration position) {
+    _lastPosition = position;
     if (_lines.isEmpty) return;
-    int newIndex = -1;
-    for (int i = 0; i < _lines.length; i++) {
-      if (position >= _lines[i].time) newIndex = i; else break;
-    }
+    final newIndex = lyricIndexForPosition(_lines, position);
     if (newIndex != _currentIndex) {
       _currentIndex = newIndex;
       notifyListeners();
@@ -69,6 +75,7 @@ class LyricsService extends ChangeNotifier {
     _activeRequestId++;
     _lines = [];
     _currentIndex = -1;
+    _lastPosition = Duration.zero;
     _currentSource = _sourceType = _loadedAudioPath = _loadedArtist = _loadedTitle = null;
     _statusMessage = '';
     _isLoading = false;
@@ -91,6 +98,7 @@ class LyricsService extends ChangeNotifier {
     _loadedTitle = title;
     _lines = [];
     _currentIndex = -1;
+    _lastPosition = Duration.zero;
     _sourceType = _currentSource = null;
     _isLoading = true;
     _statusMessage = 'Comprobando archivos .lrc locales...';
@@ -108,18 +116,16 @@ class LyricsService extends ChangeNotifier {
         if (parsed.isNotEmpty) {
           if (_activeRequestId != reqId) return;
           _lines = parsed;
+          _currentIndex = lyricIndexForPosition(_lines, _lastPosition);
 
-          final lower = content.toLowerCase();
-          final isAi = lower.contains('ai_generated') || lower.contains('whisper');
-          final isHybrid = lower.contains('online_aligned') ||
-              lower.contains('alineada con audio') ||
-              lower.contains('calibrado');
+          // La fuente se deduce solo de la cabecera del .lrc, no de la letra.
+          final kind = inferLrcSource(content);
 
-          if (isHybrid) {
+          if (kind == LrcSourceKind.hybrid) {
             _sourceType = 'hybrid';
             _currentSource = 'Alineada con Audio (Caché)';
             _statusMessage = 'Letra sincronizada en caché';
-          } else if (isAi) {
+          } else if (kind == LrcSourceKind.localAi) {
             _sourceType = 'local_ai';
             _currentSource = 'Whisper IA (Guardada)';
             _statusMessage = 'Letra generada previamente por IA';
@@ -210,6 +216,8 @@ class LyricsService extends ChangeNotifier {
       );
     }).toList();
 
+    _currentIndex = lyricIndexForPosition(_lines, _lastPosition);
+
     final src = res['source']?.toString().toLowerCase() ?? '';
     final prov = res['provider']?.toString() ?? '';
     final lowerProv = prov.toLowerCase();
@@ -231,17 +239,23 @@ class LyricsService extends ChangeNotifier {
 
   /// Fuerza la regeneración de letras mediante Whisper local
   Future<bool> regenerateWithAI(String audioPath, {String model = 'small'}) async {
+    // Si el usuario cambia de pista mientras la IA trabaja, `clear()` invalida
+    // este reqId y el resultado se descarta (no se aplica ni se cachea).
+    final reqId = ++_activeRequestId;
     _isLoading = true;
     _statusMessage = 'Transcribiendo audio con Faster-Whisper local ($model)...';
     notifyListeners();
 
     final res = await LyricsAiCoordinator.generateAiLyrics(_apiService, audioPath, model: model);
+    if (_activeRequestId != reqId) return false;
+    final artist = _loadedArtist;
+    final title = _loadedTitle;
     if (res != null && res['lines'] != null && (res['lines'] as List).isNotEmpty) {
       applyResolvedResponse(res);
       _sourceType = 'local_ai';
       _currentSource = 'Whisper IA Local ($model)';
       _statusMessage = 'Letra generada con Whisper IA Local ($model)';
-      _cacheLrc(audioPath, _loadedArtist, _loadedTitle, _lines, by: _currentSource);
+      _cacheLrc(audioPath, artist, title, _lines, by: _currentSource);
       _isLoading = false;
       notifyListeners();
       return true;
@@ -255,7 +269,12 @@ class LyricsService extends ChangeNotifier {
 
   /// Ajusta las marcas de tiempo de la letra actual escuchando el archivo de audio local con Whisper (Forced Alignment)
   Future<bool> realignWithAudio({String? model}) async {
-    if (_loadedAudioPath == null || _loadedAudioPath!.isEmpty) return false;
+    final audioPath = _loadedAudioPath;
+    if (audioPath == null || audioPath.isEmpty) return false;
+    final artist = _loadedArtist;
+    final title = _loadedTitle;
+    // Ver regenerateWithAI: descarta el resultado si cambió la pista.
+    final reqId = ++_activeRequestId;
 
     _isLoading = true;
     _statusMessage = 'Alineando letra con el audio local (IA)...';
@@ -263,11 +282,13 @@ class LyricsService extends ChangeNotifier {
 
     final res = await LyricsAiCoordinator.alignLyricsWithAudio(
       _apiService,
-      audioPath: _loadedAudioPath!,
-      artist: _loadedArtist,
-      title: _loadedTitle,
+      audioPath: audioPath,
+      artist: artist,
+      title: title,
       model: model,
     );
+
+    if (_activeRequestId != reqId) return false;
 
     if (res != null && res['lines'] != null && (res['lines'] as List).isNotEmpty) {
       applyResolvedResponse(res);
@@ -275,7 +296,7 @@ class LyricsService extends ChangeNotifier {
       _sourceType = 'hybrid';
       _currentSource = prov.isNotEmpty ? prov : 'Alineada con Audio (IA)';
       _statusMessage = 'Letra alineada con el audio local';
-      _cacheLrc(_loadedAudioPath!, _loadedArtist, _loadedTitle, _lines, by: _currentSource);
+      _cacheLrc(audioPath, artist, title, _lines, by: _currentSource);
       _isLoading = false;
       notifyListeners();
       return true;

@@ -16,6 +16,10 @@ import 'expanded_player/expanded_playback_controls.dart';
 import 'expanded_player/expanded_spectrum_view.dart';
 import 'expanded_player/expanded_rhythm_view.dart';
 import 'expanded_player/expanded_karaoke_view.dart';
+import 'expanded_player/expanded_lyrics_status_pill.dart';
+import 'expanded_player/expanded_mode_tab.dart';
+import 'expanded_player/expanded_theme_menu.dart';
+import 'expanded_player/visualizer_prefs.dart';
 
 export 'expanded_player/expanded_playback_controls.dart';
 export 'expanded_player/expanded_spectrum_view.dart';
@@ -64,10 +68,10 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
   late final SpectrumController _spectrumController;
   final ScrollController _lyricsScrollCtrl = ScrollController();
   Duration _lastTick = Duration.zero;
-  bool _lastPlaying = false;
 
   bool _forceShowLyrics = false;
   bool _forceShowVisualizer = false;
+  String? _flagsTrackPath;
 
   @override
   void initState() {
@@ -76,38 +80,11 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final db = context.read<DatabaseService>();
-      final savedTheme = db.getSetting('visualizer_theme');
-      if (savedTheme != null) {
-        for (final t in VisualizerTheme.values) {
-          if (t.name == savedTheme) {
-            _spectrumController.setTheme(t);
-            break;
-          }
-        }
-      }
-
-      final savedMode = db.getSetting('visualizer_mode');
-      if (savedMode != null && widget.initialMode == null) {
-        if (savedMode == 'hybrid') {
-          _spectrumController.setMode(VisualizerMode.spectrumOnly);
-          db.setSetting('visualizer_mode', VisualizerMode.spectrumOnly.name);
-          db.setSetting('spectrum_show_lyrics', 'true');
-        } else if (savedMode == 'cliSpectrum') {
-          _spectrumController.setMode(VisualizerMode.spectrumOnly);
-          db.setSetting('visualizer_mode', VisualizerMode.spectrumOnly.name);
-        } else if (savedMode == 'cliClassic') {
-          _spectrumController.setMode(VisualizerMode.lyricsOnly);
-          db.setSetting('visualizer_mode', VisualizerMode.lyricsOnly.name);
-        } else {
-          for (final m in VisualizerMode.values) {
-            if (m.name == savedMode) {
-              _spectrumController.setMode(m);
-              break;
-            }
-          }
-        }
-      }
+      restoreVisualizerPrefs(
+        context.read<DatabaseService>(),
+        _spectrumController,
+        hasInitialMode: widget.initialMode != null,
+      );
     });
 
     if (widget.initialMode != null) {
@@ -119,20 +96,21 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
         final dt = (elapsed - _lastTick).inMicroseconds / 1000000.0;
         final player = context.read<PlayerService>();
         final playing = player.isPlaying;
-        // En pausa basta con un frame de decaimiento; después no hay trabajo
-        // visual que recalcular. El modo Ritmo tiene su propio ticker y
-        // Karaoke no consume este controlador.
+        // En pausa se sigue actualizando solo hasta que las barras caen a
+        // reposo; después no hay trabajo visual que recalcular. El modo Ritmo
+        // tiene su propio ticker; Karaoke (lyricsOnly) sí pinta el espectro de
+        // fondo con este controlador.
         final modeUsesSpectrum =
             _spectrumController.mode == VisualizerMode.spectrumOnly ||
-            _spectrumController.mode == VisualizerMode.hybrid;
-        if (modeUsesSpectrum && (playing || _lastPlaying)) {
+            _spectrumController.mode == VisualizerMode.hybrid ||
+            _spectrumController.mode == VisualizerMode.lyricsOnly;
+        if (modeUsesSpectrum && (playing || !_spectrumController.isSettled)) {
           _spectrumController.updateFrame(
             playing,
             dt.clamp(0.001, 0.05),
             playbackPositionMs: player.position.inMilliseconds,
           );
         }
-        _lastPlaying = playing;
       }
       _lastTick = elapsed;
     })..start();
@@ -151,9 +129,14 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
     // La posición se consume en los tickers/painters y en los controles.
     // Las líneas de letra se escuchan localmente en cada vista (Karaoke, pills)
     // para no reconstruir toda la pantalla ni la portada con cada cambio de verso.
-    context.select<PlayerService, String?>(
+    final trackPath = context.select<PlayerService, String?>(
       (player) => player.currentTrack?.path,
     );
+    // "Mostrar letra" forzado solo vale para la pista donde se pidió.
+    if (trackPath != _flagsTrackPath) {
+      _flagsTrackPath = trackPath;
+      _forceShowLyrics = false;
+    }
     context.select<LyricsService, (bool, String)>(
       (l) => (l.isLoading, l.statusMessage),
     );
@@ -222,58 +205,14 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
 
                   if (lyrics.isLoading) ...[
                     const SizedBox(width: 12),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.primary.withOpacity(0.14),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: c.primary.withOpacity(0.45)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: c.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            lyrics.statusMessage.isNotEmpty
-                                ? lyrics.statusMessage
-                                : 'Buscando letras...',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: c.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    ExpandedLyricsStatusPill(statusMessage: lyrics.statusMessage),
                   ],
 
                   const Spacer(),
 
                   if (_spectrumController.mode == VisualizerMode.spectrumOnly ||
                       _spectrumController.mode == VisualizerMode.hybrid) ...[
-                    PopupMenuButton<VisualizerTheme>(
-                      tooltip: 'Paleta del Espectro',
-                      icon: Icon(
-                        Icons.palette_rounded,
-                        color: c.primaryLight,
-                        size: 20,
-                      ),
-                      color: c.surface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                    ExpandedThemeMenu(
                       onSelected: (t) {
                         setState(() {
                           _spectrumController.setTheme(t);
@@ -283,38 +222,6 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
                           t.name,
                         );
                       },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: VisualizerTheme.coralNeon,
-                          child: Text(
-                            'Coral Neón Titofy',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: c.textPrimary,
-                            ),
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: VisualizerTheme.rainbow,
-                          child: Text(
-                            'Arcoíris Truecolor Winamp',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: c.textPrimary,
-                            ),
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: VisualizerTheme.cyberpunk,
-                          child: Text(
-                            'Cyberpunk Cyan / Violeta',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: c.textPrimary,
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -346,8 +253,10 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
     VisualizerMode mode,
     ThemeColors c,
   ) {
-    final isSelected = _spectrumController.mode == mode;
-    return GestureDetector(
+    return ExpandedModeTab(
+      label: label,
+      icon: icon,
+      isSelected: _spectrumController.mode == mode,
       onTap: () {
         setState(() {
           _spectrumController.setMode(mode);
@@ -357,42 +266,6 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
           mode.name,
         );
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? (c.isDark
-                    ? c.primary.withOpacity(0.20)
-                    : c.primary.withOpacity(0.12))
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          border: isSelected
-              ? Border.all(color: c.primary.withOpacity(0.35), width: 1)
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 13.5,
-              color: isSelected ? c.primary : c.textSecondary,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected
-                    ? (c.isDark ? Colors.white : c.primary)
-                    : c.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

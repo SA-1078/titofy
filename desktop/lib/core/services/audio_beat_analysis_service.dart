@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -194,16 +196,19 @@ class AudioBeatAnalysisService {
         'f32le',
         'pipe:1',
       ]);
+      // stderr se vacía en paralelo: si ffmpeg escribe mucho y nadie lo lee,
+      // el proceso se bloquea y stdout nunca termina.
+      final stderrDone = process.stderr.drain<void>();
       final bytes = await process.stdout.fold<List<int>>(<int>[], (all, chunk) {
         all.addAll(chunk);
         return all;
       });
-      await process.stderr.drain();
+      await stderrDone;
       final exitCode = await process.exitCode;
       if (exitCode != 0 || bytes.isEmpty) return null;
 
       final profile = await Isolate.run(
-        () => _profileFromPcm(
+        () => profileFromPcm(
           Uint8List.fromList(bytes),
           _sampleRate,
           _frameSamples,
@@ -270,7 +275,9 @@ class AudioBeatAnalysisService {
   }
 }
 
-AudioBeatProfile _profileFromPcm(
+/// Calcula el perfil de energía y beats a partir de PCM f32le mono.
+@visibleForTesting
+AudioBeatProfile profileFromPcm(
   Uint8List bytes,
   int sampleRate,
   int frameSamples,
@@ -298,9 +305,9 @@ AudioBeatProfile _profileFromPcm(
         lowSum += diff;
       }
     }
-    final rms = mathSqrt(sum / frameSamples);
+    final rms = math.sqrt(sum / frameSamples);
     // RMS + envolvente de transitorios: barato y suficiente para pulsos visuales.
-    final transient = mathSqrt(lowSum / frameSamples);
+    final transient = math.sqrt(lowSum / frameSamples);
     rawEnergy.add(rms);
     rawLow.add(rms * 0.72 + transient * 0.28);
   }
@@ -339,14 +346,4 @@ List<double> _normalize(List<double> values) {
   return values
       .map((value) => ((value - floor) / range).clamp(0.0, 1.0))
       .toList();
-}
-
-double mathSqrt(double value) {
-  // Newton-Raphson evita importar dart:math dentro del entrypoint del isolate.
-  if (value <= 0) return 0.0;
-  var result = value > 1 ? value : 1.0;
-  for (var i = 0; i < 8; i++) {
-    result = (result + value / result) * 0.5;
-  }
-  return result;
 }

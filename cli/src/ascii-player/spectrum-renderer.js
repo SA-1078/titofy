@@ -14,6 +14,10 @@ const chalk = require("chalk");
 const { formatTime } = require("../lrc-parser");
 const cfg = require("./config");
 const os = require("os");
+const {
+  buildGradientTable, truncate, clamp, resampleHeights, getCurrentLineIdx,
+} = require("./spectrum-render-utils");
+const { buildLyricSlots, resetLyricFade } = require("./spectrum-lyrics");
 
 // ─── Geometry Cache ────────────────────────────────────────────────────
 const isWindows = os.platform() === "win32";
@@ -32,43 +36,12 @@ function getTerminalSize() {
   return { width: w, height: h };
 }
 
-// ─── Gradient System ───────────────────────────────────────────────────
-
-function buildGradientTable(numRows, colorShift = 0) {
-  const stops = cfg.GRADIENT_STOPS;
-  const numStops = stops.length;
-  const table = [];
-
-  for (let row = 0; row < numRows; row++) {
-    const t = numRows > 1 ? row / (numRows - 1) : 0;
-    const shiftedT = (t + colorShift / numStops) % 1;
-    const scaledIdx = shiftedT * (numStops - 1);
-    const idx = Math.floor(scaledIdx);
-    const frac = scaledIdx - idx;
-
-    const c1 = stops[Math.min(idx, numStops - 1)];
-    const c2 = stops[Math.min(idx + 1, numStops - 1)];
-
-    table.push({
-      r: Math.round(c1.r + (c2.r - c1.r) * frac),
-      g: Math.round(c1.g + (c2.g - c1.g) * frac),
-      b: Math.round(c1.b + (c2.b - c1.b) * frac),
-    });
-  }
-
-  return table;
-}
-
 // ─── Renderer State ────────────────────────────────────────────────────
 let previousLineCount = 0;
 let initialized = false;
 let lastLayoutWidth = -1;
 let lastLayoutHeight = -1;
 
-// Estado de fade para letras (interpolación entre líneas)
-let prevLineIdx = -1;
-let fromLineIdx = -1;
-let lineChangeTimeMs = 0;
 
 function resetSpectrumRenderer() {
   initialized = false;
@@ -77,89 +50,7 @@ function resetSpectrumRenderer() {
   lastLayoutHeight = -1;
   fixedWidth = null;
   fixedHeight = null;
-  prevLineIdx = -1;
-  fromLineIdx = -1;
-  lineChangeTimeMs = 0;
-}
-
-function truncate(str, max) {
-  return str.length > max ? str.substring(0, max - 1) + "…" : str;
-}
-
-function clamp(value, min = 0, max = 1) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function easeOutCubic(t) {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 3);
-}
-
-function mix(a, b, t) {
-  return Math.round(a + (b - a) * clamp(t));
-}
-
-function mixFloat(a, b, t) {
-  return a + (b - a) * clamp(t);
-}
-
-function resampleHeights(values, targetLength) {
-  if (!values.length || targetLength <= 0) return [];
-  if (values.length === targetLength) return values;
-  if (targetLength === 1) return [values[0]];
-
-  const result = [];
-  const scale = (values.length - 1) / (targetLength - 1);
-
-  for (let i = 0; i < targetLength; i++) {
-    const pos = i * scale;
-    const left = Math.floor(pos);
-    const right = Math.min(values.length - 1, left + 1);
-    const t = pos - left;
-    result.push(mixFloat(values[left], values[right], t));
-  }
-
-  return result;
-}
-
-function renderProgressLine(prefix, text, maxTextWidth, progress, activeColor, restColor, bold = true) {
-  const clipped = truncate(text, maxTextWidth);
-  const split = Math.max(0, Math.min(clipped.length, Math.round(clipped.length * clamp(progress))));
-  const active = clipped.slice(0, split);
-  const rest = clipped.slice(split);
-  const colorActive = bold ? chalk.bold.rgb(activeColor.r, activeColor.g, activeColor.b) : chalk.rgb(activeColor.r, activeColor.g, activeColor.b);
-  const colorRest = chalk.rgb(restColor.r, restColor.g, restColor.b);
-  return prefix + colorActive(active) + colorRest(rest);
-}
-
-function getCurrentLineIdx(lyrics, elapsed) {
-  let low = 0;
-  let high = lyrics.length - 1;
-  let idx = -1;
-
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    if (elapsed >= lyrics[mid].time) {
-      idx = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-
-  return idx;
-}
-
-/**
- * Brighten a color by a factor (for beat pulses).
- * More subtle than pure white — preserves the gradient feel.
- */
-function brighten(color, amount) {
-  return {
-    r: Math.min(255, color.r + amount),
-    g: Math.min(255, color.g + amount),
-    b: Math.min(255, color.b + amount),
-  };
+  resetLyricFade();
 }
 
 /**
@@ -311,102 +202,7 @@ function renderSpectrum(state) {
   lines.push(chalk.cyan("  ── Letras " + "─".repeat(Math.max(0, dashesCount)) + " ") + chalk.cyan.dim(volStr));
   lines.push("");
 
-  // Detectar cambio de línea para fade timing
-  const nowMs = Date.now();
-  if (lineIdx !== prevLineIdx) {
-    fromLineIdx = Math.abs(lineIdx - prevLineIdx) === 1 ? prevLineIdx : -1;
-    lineChangeTimeMs = nowMs;
-    prevLineIdx = lineIdx;
-  }
-
-  // 5 slots fijos para letras — transiciones tipo Spotify
-  const lyricSlots = ["", "", "", "", ""];
-  if (finished) {
-    lyricSlots[2] = chalk.rgb(95, 95, 95).italic(`      (Fin de la canción)`);
-  } else if (lineIdx >= 0) {
-    const easeOut = easeOutCubic;
-    // Transición dura lo configurado o 600ms
-    const transitionDuration = cfg.LYRIC_TRANSITION_MS || 600;
-    const transition = lineChangeTimeMs
-      ? easeOut((nowMs - lineChangeTimeMs) / transitionDuration)
-      : 1;
-
-    const inLineTransition = fromLineIdx >= 0 && fromLineIdx !== lineIdx && transition < 1;
-    const maxLyricWidth = innerWidth - 8;
-
-    const isFirstHalf = inLineTransition && transition < 0.5;
-    const baseIdx = isFirstHalf ? lineIdx - 1 : lineIdx;
-
-    const texts = [
-      (baseIdx > 1) ? lyrics[baseIdx - 2].text : "",
-      (baseIdx > 0) ? lyrics[baseIdx - 1].text : "",
-      lyrics[baseIdx].text,
-      (baseIdx < lyrics.length - 1) ? lyrics[baseIdx + 1].text : "",
-      (baseIdx < lyrics.length - 2) ? lyrics[baseIdx + 2].text : "",
-    ];
-
-    const activeColorBase = { r: 57, g: 255, b: 20 }; // Verde neón
-    const restColorBase = { r: 95, g: 95, b: 95 };     // Gris opaco
-
-    const getProgressOf = (idx) => {
-      if (idx < 0 || idx >= lyrics.length) return 0;
-      const nextTime = lyrics[idx + 1] ? lyrics[idx + 1].time : lyrics[idx].time + 3;
-      const duration = nextTime - lyrics[idx].time;
-      return clamp((elapsed - lyrics[idx].time) / (duration || 1));
-    };
-
-    if (inLineTransition) {
-      const factorActive = transition;
-      const factorOldActive = 1 - transition;
-
-      const colorNewActive = {
-        r: mix(restColorBase.r, activeColorBase.r, factorActive),
-        g: mix(restColorBase.g, activeColorBase.g, factorActive),
-        b: mix(restColorBase.b, activeColorBase.b, factorActive),
-      };
-
-      const colorOldActive = {
-        r: mix(restColorBase.r, activeColorBase.r, factorOldActive),
-        g: mix(restColorBase.g, activeColorBase.g, factorOldActive),
-        b: mix(restColorBase.b, activeColorBase.b, factorOldActive),
-      };
-
-      if (isFirstHalf) {
-        lyricSlots[0] = texts[0] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[0], maxLyricWidth)}`) : "";
-        lyricSlots[1] = texts[1] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[1], maxLyricWidth)}`) : "";
-
-        const prog2 = getProgressOf(lineIdx - 1);
-        lyricSlots[2] = renderProgressLine("  ♪   ", texts[2], maxLyricWidth, prog2, colorOldActive, restColorBase);
-
-        const prog3 = getProgressOf(lineIdx);
-        lyricSlots[3] = texts[3] ? renderProgressLine("      ", texts[3], maxLyricWidth, prog3, colorNewActive, restColorBase, false) : "";
-
-        lyricSlots[4] = texts[4] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[4], maxLyricWidth)}`) : "";
-      } else {
-        lyricSlots[0] = texts[0] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[0], maxLyricWidth)}`) : "";
-
-        const prog1 = getProgressOf(lineIdx - 1);
-        lyricSlots[1] = texts[1] ? renderProgressLine("      ", texts[1], maxLyricWidth, prog1, colorOldActive, restColorBase, false) : "";
-
-        const prog2 = getProgressOf(lineIdx);
-        lyricSlots[2] = renderProgressLine("  ♪   ", texts[2], maxLyricWidth, prog2, colorNewActive, restColorBase);
-
-        lyricSlots[3] = texts[3] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[3], maxLyricWidth)}`) : "";
-        lyricSlots[4] = texts[4] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[4], maxLyricWidth)}`) : "";
-      }
-    } else {
-      lyricSlots[0] = texts[0] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[0], maxLyricWidth)}`) : "";
-      lyricSlots[1] = texts[1] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[1], maxLyricWidth)}`) : "";
-
-      const prog2 = getProgressOf(lineIdx);
-      lyricSlots[2] = renderProgressLine("  ♪   ", texts[2], maxLyricWidth, prog2, activeColorBase, restColorBase);
-
-      lyricSlots[3] = texts[3] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[3], maxLyricWidth)}`) : "";
-      lyricSlots[4] = texts[4] ? chalk.rgb(restColorBase.r, restColorBase.g, restColorBase.b)(`      ${truncate(texts[4], maxLyricWidth)}`) : "";
-    }
-  } else {
-    lyricSlots[2] = chalk.rgb(95, 95, 95).italic(`  ♪   Esperando que comience la letra...`);
-  }
+  const lyricSlots = buildLyricSlots({ lineIdx, lyrics, elapsed, finished, innerWidth });
   for (const slot of lyricSlots) lines.push(slot);
 
   lines.push("");

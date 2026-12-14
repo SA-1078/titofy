@@ -24,7 +24,7 @@ class ActivityNotificationsModal {
       builder: (ctx) => Consumer2<NotificationService, LibraryService>(
         builder: (context, notifs, library, _) {
           final items = notifs.notifications;
-          final musicFolder = library.scannedFolder ?? '/home/santiago007/Música';
+          final musicFolder = library.effectiveMusicFolder;
 
           return Container(
             constraints: BoxConstraints(

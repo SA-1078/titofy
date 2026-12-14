@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::models::{LyricData, LyricLine, LyricSource};
 use crate::normalizer::{
     clean_query, generate_search_variations, is_artist_compatible, is_lyrics_script_compatible,
+    is_title_compatible,
 };
 
 const SEARCH_URL: &str = "https://genius.com/api/search/multi";
@@ -38,7 +39,7 @@ pub async fn search(
     let variations = generate_search_variations(artist, title);
     for var in variations {
         let query = format!("{} {}", var.artist, var.title).trim().to_string();
-        let Some(hit) = search_song(client, &query, &var.artist).await else {
+        let Some(hit) = search_song(client, &query, &var.artist, &var.title).await else {
             continue;
         };
 
@@ -72,10 +73,16 @@ pub async fn search(
     None
 }
 
-async fn search_song(client: &Client, query: &str, expected_artist: &str) -> Option<SongHit> {
+async fn search_song(
+    client: &Client,
+    query: &str,
+    expected_artist: &str,
+    expected_title: &str,
+) -> Option<SongHit> {
     let resp = client
         .get(SEARCH_URL)
         .query(&[("q", query)])
+        .header(reqwest::header::USER_AGENT, super::BROWSER_USER_AGENT)
         .header("Accept", "application/json")
         .send()
         .await
@@ -113,6 +120,9 @@ async fn search_song(client: &Client, query: &str, expected_artist: &str) -> Opt
             {
                 continue;
             }
+            if !is_title_compatible(expected_title, cand_title) {
+                continue;
+            }
             return Some(SongHit {
                 url: url.to_string(),
                 title: cand_title.to_string(),
@@ -126,6 +136,7 @@ async fn search_song(client: &Client, query: &str, expected_artist: &str) -> Opt
 async fn scrape_lyrics(client: &Client, page_url: &str) -> Option<String> {
     let resp = client
         .get(page_url)
+        .header(reqwest::header::USER_AGENT, super::BROWSER_USER_AGENT)
         .header("Accept", "text/html,application/xhtml+xml")
         .send()
         .await
@@ -138,27 +149,15 @@ async fn scrape_lyrics(client: &Client, page_url: &str) -> Option<String> {
 }
 
 pub(crate) fn extract_lyrics_from_html(raw_html: &str) -> Option<String> {
-    static CONTAINER_RE: OnceLock<Regex> = OnceLock::new();
-    static LEGACY_RE: OnceLock<Regex> = OnceLock::new();
     static BR_RE: OnceLock<Regex> = OnceLock::new();
     static TAG_RE: OnceLock<Regex> = OnceLock::new();
 
-    let container_re = CONTAINER_RE
-        .get_or_init(|| Regex::new(r#"(?s)<div[^>]*data-lyrics-container="true"[^>]*>(.*?)</div>"#).unwrap());
-    let legacy_re =
-        LEGACY_RE.get_or_init(|| Regex::new(r#"(?s)<div[^>]*class="lyrics"[^>]*>(.*?)</div>"#).unwrap());
     let br_re = BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
     let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
 
-    let mut chunks: Vec<&str> = container_re
-        .captures_iter(raw_html)
-        .filter_map(|c| c.get(1).map(|m| m.as_str()))
-        .collect();
+    let mut chunks = extract_div_contents(raw_html, r#"<div[^>]*data-lyrics-container="true"[^>]*>"#);
     if chunks.is_empty() {
-        chunks = legacy_re
-            .captures_iter(raw_html)
-            .filter_map(|c| c.get(1).map(|m| m.as_str()))
-            .collect();
+        chunks = extract_div_contents(raw_html, r#"<div[^>]*class="lyrics"[^>]*>"#);
     }
     if chunks.is_empty() {
         return None;
@@ -179,6 +178,42 @@ pub(crate) fn extract_lyrics_from_html(raw_html: &str) -> Option<String> {
     } else {
         Some(cleaned.join("\n"))
     }
+}
+
+/// Devuelve el contenido interior de cada `<div>` que abre con `open_tag_pattern`,
+/// contando `<div>` anidados hasta su `</div>` de cierre real (un `.*?</div>` perezoso
+/// cortaba la letra en el primer `</div>` interior, p. ej. bloques de anotaciones).
+pub(crate) fn extract_div_contents<'a>(html: &'a str, open_tag_pattern: &str) -> Vec<&'a str> {
+    static DIV_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let div_re = DIV_TAG_RE.get_or_init(|| Regex::new(r"(?i)<(/?)div\b[^>]*>").unwrap());
+    let Ok(open_re) = Regex::new(&format!("(?is){open_tag_pattern}")) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(open) = open_re.find_at(html, pos) {
+        let inner_start = open.end();
+        let mut depth = 1usize;
+        let mut inner_end = None;
+        let mut next_pos = html.len();
+        for tag in div_re.find_iter(&html[inner_start..]) {
+            if tag.as_str().starts_with("</") {
+                depth -= 1;
+                if depth == 0 {
+                    inner_end = Some(inner_start + tag.start());
+                    next_pos = inner_start + tag.end();
+                    break;
+                }
+            } else {
+                depth += 1;
+            }
+        }
+        // Sin cierre equilibrado: se toma hasta el final del documento.
+        out.push(&html[inner_start..inner_end.unwrap_or(html.len())]);
+        pos = next_pos;
+    }
+    out
 }
 
 fn clean_genius_lines(raw: &str) -> Vec<LyricLine> {
@@ -207,16 +242,4 @@ fn clean_genius_lines(raw: &str) -> Vec<LyricLine> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_and_cleans_genius_html_containers() {
-        let html = r#"<div data-lyrics-container="true">[Coro]<br/>Cásate conmigo &amp; sé feliz<br>Por siempre</div>"#;
-        let raw = extract_lyrics_from_html(html).unwrap();
-        let lines = clean_genius_lines(&raw);
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "Cásate conmigo & sé feliz");
-        assert_eq!(lines[1].text, "Por siempre");
-    }
-}
+mod tests;

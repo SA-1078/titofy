@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use rubato::{FftFixedIn, Resampler};
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
@@ -122,7 +122,12 @@ fn decode_symphonia_mono_samples(path: &Path) -> Result<(Vec<f32>, u32)> {
         .format(
             &hint,
             mss,
-            &FormatOptions::default(),
+            // Gapless: recorta el retardo/relleno del codificador (25-50 ms en MP3/AAC)
+            // para que los tiempos coincidan con los del reproductor.
+            &FormatOptions {
+                enable_gapless: true,
+                ..FormatOptions::default()
+            },
             &MetadataOptions::default(),
         )
         .context("Formato de audio no reconocido por symphonia")?;
@@ -135,13 +140,15 @@ fn decode_symphonia_mono_samples(path: &Path) -> Result<(Vec<f32>, u32)> {
         .context("No se encontró ninguna pista de audio válida")?;
 
     let track_id = track.id;
-    let source_sr = track
-        .codec_params
-        .sample_rate
-        .context("La pista no especifica frecuencia de muestreo")?;
+    let codec_params = track.codec_params.clone();
+    // `Some(0)` no es una frecuencia válida (daría duraciones infinitas): se trata como ausente.
+    let declared_sr = codec_params.sample_rate.filter(|sr| *sr > 0);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make(&codec_params, &DecoderOptions::default())
         .context("Códec de audio no soportado por symphonia")?;
+    // Frecuencia real del primer bloque decodificado (la del `SignalSpec`): prevalece sobre la
+    // declarada en `codec_params`, que puede faltar o ser errónea (p. ej. SBR en AAC).
+    let mut actual_sr: Option<u32> = None;
 
     let mut mono: Vec<f32> = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
@@ -155,7 +162,10 @@ fn decode_symphonia_mono_samples(path: &Path) -> Result<(Vec<f32>, u32)> {
                 break;
             }
             Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
+                // Cambio de pista/parámetros: el decoder se recrea (un simple `reset()` no basta).
+                decoder = symphonia::default::get_codecs()
+                    .make(&codec_params, &DecoderOptions::default())
+                    .context("No se pudo recrear el decoder tras ResetRequired")?;
                 continue;
             }
             Err(err) => return Err(err.into()),
@@ -173,6 +183,9 @@ fn decode_symphonia_mono_samples(path: &Path) -> Result<(Vec<f32>, u32)> {
         };
 
         let spec = *decoded.spec();
+        if actual_sr.is_none() && spec.rate > 0 {
+            actual_sr = Some(spec.rate);
+        }
         let channels = spec.channels.count().max(1);
         let frames = decoded.frames();
         if frames == 0 {
@@ -191,16 +204,46 @@ fn decode_symphonia_mono_samples(path: &Path) -> Result<(Vec<f32>, u32)> {
         if channels == 1 {
             mono.extend_from_slice(interleaved);
         } else {
-            let inv_ch = 1.0_f32 / channels as f32;
+            let keep = channel_mix_mask(spec.channels);
             mono.reserve(frames);
             for frame in interleaved.chunks_exact(channels) {
-                let sum: f32 = frame.iter().copied().sum();
-                mono.push(sum * inv_ch);
+                mono.push(downmix_frame(frame, &keep));
             }
         }
     }
 
+    let source_sr = actual_sr
+        .or(declared_sr)
+        .context("La pista no especifica una frecuencia de muestreo válida")?;
     Ok((mono, source_sr))
+}
+
+/// Máscara de canales que participan en el downmix a mono: se excluyen los LFE
+/// (efectos de baja frecuencia), que inflarían los graves del análisis. Si el layout
+/// solo tuviera LFE se usan todos los canales.
+pub(crate) fn channel_mix_mask(channels: Channels) -> Vec<bool> {
+    let mut keep: Vec<bool> = channels
+        .iter()
+        .map(|c| c != Channels::LFE1 && c != Channels::LFE2)
+        .collect();
+    if !keep.iter().any(|k| *k) {
+        keep.iter_mut().for_each(|k| *k = true);
+    }
+    keep
+}
+
+/// Promedia un frame intercalado usando solo los canales marcados en `keep`.
+pub(crate) fn downmix_frame(frame: &[f32], keep: &[bool]) -> f32 {
+    let (sum, n) = frame
+        .iter()
+        .zip(keep.iter())
+        .filter(|(_, k)| **k)
+        .fold((0.0_f32, 0usize), |(s, n), (v, _)| (s + *v, n + 1));
+    if n == 0 {
+        0.0
+    } else {
+        sum / n as f32
+    }
 }
 
 /// Remuestrea audio mono `f32` de `source_sr` a `target_sr` usando `rubato::FftFixedIn`
@@ -320,16 +363,4 @@ fn decode_with_ffmpeg_fallback(path: &Path, target_sr: u32) -> Result<DecodedAud
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resamples_44100_sine_to_16000() {
-        let sr = 44_100u32;
-        let input: Vec<f32> = (0..sr as usize)
-            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
-            .collect();
-        let out = resample_mono(&input, sr, 16_000).expect("resample");
-        assert!((out.len() as i64 - 16_000).abs() < 64);
-    }
-}
+mod tests;

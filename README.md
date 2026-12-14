@@ -1,8 +1,8 @@
-# 🎵 Titofy v3.0 — Suite Nativa de Letras Sincronizadas, Reproductor e IA Local (Flutter + Rust)
+# 🎵 Titofy v3.1 — Suite Nativa de Letras Sincronizadas, Reproductor e IA Local (Flutter + Rust)
 
 **Titofy** es una suite de escritorio y terminal para obtener, calibrar, transcribir y reproducir letras sincronizadas (`.lrc`) junto a archivos locales de audio y pistas de YouTube/YouTube Music, con visualizadores espectrales reactivos en tiempo real y aceleración GPU local **sin Python, sin CUDA Toolkit y sin servidores locales en Desktop**.
 
-### 🧩 Arquitectura v3.0 (0 % Python)
+### 🧩 Arquitectura v3.1 (0 % Python)
 - **App Desktop (Flutter — Linux, Windows y macOS):** Interfaz gráfica nativa con modo karaoke, visualizadores GPU (Espectro Neón unificado, Modo Ritmo con detección acústica real), IA Studio offline, biblioteca SQLite, playlists de YouTube y 8 temas de acento neón.
 - **Motor Nativo Rust (`rust/crates/titofy-core` + `titofy-ffi`):**
   - Enlazado directamente en memoria vía `dart:ffi` (`libtitofy_ffi.so`, `titofy_ffi.dll`, `libtitofy_ffi.dylib`) — sin puertos TCP, sin procesos zombis y arranque instantáneo.
@@ -10,6 +10,31 @@
   - **Audio y Metadatos 100 % Rust:** Decodificación nativa (`symphonia` + `rubato`), análisis acústico de beats en memoria para el Modo Ritmo (sin `ffmpeg`) y lectura de etiquetas ID3/Vorbis/MP4/FLAC + portadas con `lofty` (sin `ffprobe` ni `metadata_god`).
   - **YouTube sin Python:** Extracción de playlists, streaming CDN y descargas invocando el binario standalone oficial de `yt-dlp` + fallback `oEmbed` en `reqwest`.
 - **Puente CLI (`rust/crates/titofy-server`) + CLI (`cli/`):** Servidor HTTP ligero en Axum y subcomandos nativos (`transcribe`, `align`) sobre el mismo `titofy-core` para mantener la CLI operativa sin Python.
+
+---
+
+## ✨ Novedades en v3.1 (Estabilización, Búsqueda en YouTube y Código Modular)
+
+La 3.1 es una versión de **estabilización** sobre la migración a Rust de la 3.0: 98 hallazgos de una revisión completa (23 de gravedad alta, 41 media y 34 baja) fueron corregidos, y se añadió la búsqueda en YouTube desde el buscador.
+
+- 🔎 **Buscador mejorado + búsqueda en YouTube:**
+  - La búsqueda local ignora acentos y signos y exige que aparezcan **todas** las palabras de la consulta, en cualquier orden y repartidas entre título, artista y álbum.
+  - Si no hay resultados locales, la pantalla se limpia y muestra un botón **Buscar en YouTube**; los resultados aparecen en la propia página (miniatura, título, artista, duración) con descarga directa a tu carpeta de música.
+- 🛡️ **Seguridad del motor local:**
+  - El servidor HTTP exige un token por arranque (`X-Titofy-Token`, publicado en `~/.titofy/server.token`) y valida el `Host` (anti DNS rebinding): una web abierta en el navegador ya no puede apagarlo ni usarlo.
+  - Los modelos Whisper se verifican con **SHA-256 oficial y tamaño exacto**; la descarga se reanuda con `Range`, usa timeout por inactividad y evita descargas duplicadas.
+  - `yt-dlp` verifica los certificados TLS y solo reintenta sin verificar si falla específicamente por TLS (proxies corporativos), dejando un aviso en el log.
+- 🎤 **Letras más fiables:**
+  - El postproceso ya no sustituye letras cantadas por `(música)`; la alineación forzada descarta anclas falsas y la calibración no toma ruido como primera voz.
+  - Parser LRC robusto (varias marcas por línea, `[mm:ss:xx]`, `[offset:]`), proveedores con timeout y reintento acotado, validación de título en Genius/Lyrist y caché de letras por ruta completa.
+  - Normalizador y títulos de YouTube corregidos (`feat`, `AC/DC`, `100% Pure Love`, `Mr. Brightside`…).
+- 🎧 **Reproductor y visualizadores:**
+  - Mini reproductor adaptable (se ajusta hasta el ancho mínimo de 900 px), volumen en vivo, duraciones con horas y letras centradas al saltar por la barra.
+  - Espectro y Karaoke ya no se congelan en pausa, el Modo Ritmo compensa la latencia de audio y el shader neón no deja costuras con graves altos.
+  - Aviso visible cuando Windows no tiene dispositivo de audio y freno al bucle de reproducción si mpv no puede abrir un archivo.
+- 🗂️ **Calidad de código:** ningún archivo de código supera las **400 líneas** y los tests viven **siempre en archivos separados** (reglas en [`CLAUDE.md`](CLAUDE.md)). Base de verificación: 136 tests de Rust, 79 de Dart y `flutter analyze` sin errores ni advertencias.
+
+> La interfaz se reorganizará en una próxima versión; esta mantiene el diseño de la 3.0.
 
 ---
 
@@ -29,7 +54,7 @@
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                            ARQUITECTURA TITOFY v3.0 (0 % PYTHON)                       │
+│                            ARQUITECTURA TITOFY v3.1 (0 % PYTHON)                       │
 │                                                                                        │
 │   Flutter Desktop (Linux / Windows / macOS)          Titofy CLI (Terminal)             │
 │                     │                                          │                       │
@@ -53,10 +78,10 @@
 
 | Módulo | Estado | Descripción |
 | :--- | :---: | :--- |
-| **Titofy Core (`rust/crates/titofy-core`)** | 🟢 Estable (v3.0) | Motor Whisper FP16 Vulkan/Metal, audio `symphonia`, metadatos `lofty`, letras híbridas, beats y YouTube. |
-| **Titofy Desktop (`desktop/` + `titofy-ffi`)** | 🟢 Estable (v3.0) | App Flutter nativa para **Linux, Windows y macOS** conectada en memoria vía `dart:ffi`. |
-| **Titofy Server (`rust/crates/titofy-server`)** | 🟢 Estable (v3.0) | Binario HTTP Axum y subcomandos CLI (`transcribe`, `align`) que alimentan `cli/` sin Python. |
-| **Titofy CLI (`cli/`)** | 🟢 Operativa (v3.0) | Interfaz de terminal y visualizador FFT de 112 bandas sobre `titofy-server` (próxima Fase 7: reescritura a `ratatui` en Rust). |
+| **Titofy Core (`rust/crates/titofy-core`)** | 🟢 Estable (v3.1) | Motor Whisper FP16 Vulkan/Metal, audio `symphonia`, metadatos `lofty`, letras híbridas, beats, YouTube y búsqueda en YouTube. |
+| **Titofy Desktop (`desktop/` + `titofy-ffi`)** | 🟢 Estable (v3.1) | App Flutter nativa para **Linux, Windows y macOS** conectada en memoria vía `dart:ffi`. |
+| **Titofy Server (`rust/crates/titofy-server`)** | 🟢 Estable (v3.1) | Binario HTTP Axum (autenticado por token) y subcomandos CLI (`transcribe`, `align`) que alimentan `cli/` sin Python. |
+| **Titofy CLI (`cli/`)** | 🟢 Operativa (v3.1) | Interfaz de terminal y visualizador FFT de 112 bandas sobre `titofy-server` (próxima Fase 7: reescritura a `ratatui` en Rust). |
 
 ---
 
@@ -74,9 +99,11 @@ titofy/
 ├── desktop/                              → App Flutter (Linux, Windows y macOS)
 │   ├── lib/core/services/
 │   │   ├── titofy_native_bridge.dart     → Puente `dart:ffi` hacia `titofy-ffi`
-│   │   ├── api_service.dart              → Fachada reactiva del motor nativo
+│   │   ├── api_service.dart              → Fachada reactiva del motor nativo (+ `api/`)
 │   │   ├── audio_beat_analysis_service.dart → Perfil de beats vía Rust `symphonia`
 │   │   └── library_service.dart          → Escaneo y portadas vía Rust `lofty`
+│   ├── lib/features/music/youtube_search/ → Búsqueda y descarga desde YouTube
+│   ├── test/                             → Tests de Dart (siempre fuera de `lib/`)
 │   ├── linux/                            → CMake con empaquetado automático de `libtitofy_ffi.so`
 │   ├── windows/                          → CMake con empaquetado automático de `titofy_ffi.dll`
 │   └── macos/                            → Proyecto macOS + entitlements + Metal
@@ -103,7 +130,7 @@ titofy/
 ```bash
 git clone https://github.com/SA-1078/titofy.git
 cd titofy
-git checkout 3.0
+git checkout 3.1
 
 cd rust
 # Linux / Windows (GPU Vulkan universal: NVIDIA, AMD e Intel)
@@ -133,6 +160,25 @@ npm start
 
 ---
 
+## 🧪 Pruebas y Reglas de Código
+
+```bash
+# Rust (motor, FFI y servidor)
+cd rust && cargo test --workspace
+
+# Dart / Flutter
+cd desktop && flutter analyze --no-pub --no-fatal-infos && flutter test --no-pub
+
+# CLI (sintaxis)
+node --check cli/src/**/*.js
+```
+
+Reglas del repositorio (detalle en [`CLAUDE.md`](CLAUDE.md)):
+- **Máximo 400 líneas por archivo de código**; si se supera, se divide por responsabilidad y se reexporta (`pub use` / `export` / `module.exports`) sin romper imports.
+- **Los tests nunca se mezclan con el código de producción:** en Rust `#[cfg(test)] mod tests;` con el código en `<módulo>/tests.rs`; en Dart, en `desktop/test/`; en JS, en archivos aparte.
+
+---
+
 ## 🤖 Modelos Whisper Oficiales (GGML FP16 Completo)
 
 Los modelos se descargan bajo demanda desde [`ggerganov/whisper.cpp`](https://huggingface.co/ggerganov/whisper.cpp) con escritura atómica y verificación **SHA-256** (sin cuantizaciones con pérdida):
@@ -154,5 +200,5 @@ Consulta el archivo [LICENSE](LICENSE) para más detalles.
 
 ---
 
-*Titofy v3.0 — Flutter Desktop + Motor Nativo Rust (Vulkan / Metal).*
+*Titofy v3.1 — Flutter Desktop + Motor Nativo Rust (Vulkan / Metal).*
 Titofy - Santiago Colimba. Todos los derechos reservados ©2026.

@@ -96,6 +96,7 @@ class _ExpandedSpectrumViewState extends State<ExpandedSpectrumView> {
           top: 18,
           left: 28,
           child: Container(
+            constraints: const BoxConstraints(maxWidth: 560),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(
               color: c.surface.withValues(alpha: 0.92),
@@ -107,11 +108,15 @@ class _ExpandedSpectrumViewState extends State<ExpandedSpectrumView> {
               children: [
                 Icon(Icons.graphic_eq_rounded, size: 16, color: c.primary),
                 const SizedBox(width: 8),
-                Text(
+                Flexible(
+                  child: Text(
                   player.currentTrack != null
                       ? '${player.currentTitle} · ${player.currentArtist}'
                       : 'Espectro Neón Activo',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: c.textPrimary),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 ),
                 if (player.currentTrack != null) ...[
                   const SizedBox(width: 8),

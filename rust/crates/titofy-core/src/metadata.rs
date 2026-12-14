@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,9 @@ pub fn read_audio_metadata<P: AsRef<Path>>(audio_path: P, include_picture: bool)
     let path = audio_path.as_ref();
     let tagged_file = Probe::open(path)
         .with_context(|| format!("No se pudo abrir archivo de audio: {}", path.display()))?
+        // Detecta el formato por el contenido (no solo por la extensión): archivos mal nombrados.
+        .guess_file_type()
+        .with_context(|| format!("No se pudo detectar el formato de: {}", path.display()))?
         .read()
         .with_context(|| format!("No se pudieron leer metadatos de: {}", path.display()))?;
 
@@ -58,7 +62,7 @@ pub fn read_audio_metadata<P: AsRef<Path>>(audio_path: P, include_picture: bool)
         meta.genre = t.genre().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
         if include_picture {
-            if let Some(pic) = t.pictures().first() {
+            if let Some(pic) = pick_cover(t.pictures()) {
                 meta.picture_bytes = Some(pic.data().to_vec());
                 meta.picture_mime = pic.mime_type().map(|m| m.as_str().to_string());
             }
@@ -66,6 +70,14 @@ pub fn read_audio_metadata<P: AsRef<Path>>(audio_path: P, include_picture: bool)
     }
 
     Ok(meta)
+}
+
+/// Elige la portada preferida: `CoverFront` si existe y, si no, la primera imagen.
+pub(crate) fn pick_cover(pictures: &[Picture]) -> Option<&Picture> {
+    pictures
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| pictures.first())
 }
 
 /// Paso 0 de identificación: lee tags locales limpios `(artist, title, duration_secs)`.
@@ -87,13 +99,4 @@ pub fn identify_local_tags<P: AsRef<Path>>(audio_path: P) -> (Option<String>, Op
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_file_returns_error_gracefully() {
-        let res = read_audio_metadata("/nonexistent/song.mp3", false);
-        assert!(res.is_err());
-        assert_eq!(identify_local_tags("/nonexistent/song.mp3"), (None, None, None));
-    }
-}
+mod tests;

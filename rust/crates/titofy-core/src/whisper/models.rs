@@ -12,14 +12,15 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use directories::ProjectDirs;
-use futures_util::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
 use whisper_rs::DtwModelPreset;
+
+mod download;
+mod part;
+
+pub use download::{build_download_client, download_model};
 
 const HF_GGML_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
@@ -31,7 +32,10 @@ pub struct ModelSpec {
     pub filename: &'static str,
     pub size_label: &'static str,
     pub description: &'static str,
-    pub min_valid_bytes: u64,
+    /// Tamaño exacto en bytes del archivo oficial (`ggerganov/whisper.cpp`).
+    pub size_bytes: u64,
+    /// SHA-256 oficial (hex en minúsculas) publicado por Hugging Face (Git LFS).
+    pub sha256: &'static str,
     pub dtw_preset: DtwModelPreset,
 }
 
@@ -61,7 +65,8 @@ pub const SUPPORTED_MODELS: &[ModelSpec] = &[
         filename: "ggml-base.bin",
         size_label: "~148 MB",
         description: "Rápido y ligero en FP16 completo para audios claros",
-        min_valid_bytes: 100_000_000,
+        size_bytes: 147_951_465,
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
         dtw_preset: DtwModelPreset::Base,
     },
     ModelSpec {
@@ -70,7 +75,8 @@ pub const SUPPORTED_MODELS: &[ModelSpec] = &[
         filename: "ggml-small.bin",
         size_label: "~488 MB",
         description: "Equilibrado en precisión y velocidad (FP16 completo)",
-        min_valid_bytes: 400_000_000,
+        size_bytes: 487_601_967,
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
         dtw_preset: DtwModelPreset::Small,
     },
     ModelSpec {
@@ -79,7 +85,8 @@ pub const SUPPORTED_MODELS: &[ModelSpec] = &[
         filename: "ggml-large-v3-turbo.bin",
         size_label: "~1.62 GB",
         description: "Máxima fidelidad acústica SOTA en FP16 completo",
-        min_valid_bytes: 1_400_000_000,
+        size_bytes: 1_624_555_275,
+        sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
         dtw_preset: DtwModelPreset::LargeV3Turbo,
     },
 ];
@@ -122,14 +129,34 @@ pub fn model_file_path(id: &str) -> PathBuf {
     models_dir().join(model_spec(id).filename)
 }
 
-/// Comprueba físicamente que el archivo `.bin` exista y supere el umbral mínimo de bytes válidos.
+/// Comprueba físicamente que el archivo `.bin` exista y tenga el tamaño exacto
+/// del modelo oficial. Un archivo truncado o corrupto ya no se da por válido (el
+/// hash completo se verifica al terminar la descarga).
 pub fn is_model_downloaded(id: &str) -> bool {
     let spec = model_spec(id);
     let path = models_dir().join(spec.filename);
     match fs::metadata(&path) {
-        Ok(meta) => meta.is_file() && meta.len() >= spec.min_valid_bytes,
+        Ok(meta) => meta.is_file() && meta.len() == spec.size_bytes,
         Err(_) => false,
     }
+}
+
+/// Verifica tamaño y SHA-256 de una descarga contra los valores oficiales.
+fn verify_model_digest(spec: &ModelSpec, downloaded: u64, sha256_hex: &str) -> Result<()> {
+    if downloaded != spec.size_bytes {
+        bail!(
+            "Descarga incompleta de {}: {downloaded} bytes, se esperaban {}",
+            spec.filename,
+            spec.size_bytes
+        );
+    }
+    if !sha256_hex.eq_ignore_ascii_case(spec.sha256) {
+        bail!(
+            "El hash SHA-256 de {} no coincide con el oficial (archivo corrupto): {sha256_hex}",
+            spec.filename
+        );
+    }
+    Ok(())
 }
 
 /// Indica si existe al menos un modelo GGML válido descargado localmente.
@@ -174,104 +201,6 @@ pub fn list_models() -> Vec<ModelStatusInfo> {
         .collect()
 }
 
-/// Descarga el modelo GGML FP16 desde Hugging Face con escritura atómica `.part` → `.bin`,
-/// cálculo de SHA-256 y notificación continua de progreso por bytes.
-pub async fn download_model<F>(
-    client: &Client,
-    id: &str,
-    mut on_progress: F,
-) -> Result<(PathBuf, String)>
-where
-    F: FnMut(DownloadProgress),
-{
-    let spec = model_spec(id);
-    let dir = models_dir();
-    fs::create_dir_all(&dir)
-        .with_context(|| format!("No se pudo crear carpeta de modelos: {}", dir.display()))?;
-
-    let final_path = dir.join(spec.filename);
-    if is_model_downloaded(spec.id) {
-        let len = fs::metadata(&final_path)?.len();
-        on_progress(DownloadProgress {
-            downloaded_bytes: len,
-            total_bytes: len,
-            percent: 100.0,
-        });
-        return Ok((final_path, String::new()));
-    }
-
-    let url = format!("{HF_GGML_BASE_URL}/{}", spec.filename);
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("Error conectando con Hugging Face: {url}"))?;
-
-    if !resp.status().is_success() {
-        bail!("Hugging Face respondió HTTP {} para {}", resp.status(), spec.filename);
-    }
-
-    let total_bytes = resp.content_length().unwrap_or(0);
-    let part_path = dir.join(format!("{}.part", spec.filename));
-    let mut file = tokio::fs::File::create(&part_path)
-        .await
-        .with_context(|| format!("No se pudo crear archivo temporal: {}", part_path.display()))?;
-
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.context("Error de red durante la descarga del modelo")?;
-        file.write_all(&chunk)
-            .await
-            .context("Error escribiendo modelo en disco")?;
-        hasher.update(&chunk);
-        downloaded += chunk.len() as u64;
-
-        let percent = if total_bytes > 0 {
-            ((downloaded as f64 / total_bytes as f64) * 100.0).min(100.0) as f32
-        } else {
-            0.0
-        };
-        on_progress(DownloadProgress {
-            downloaded_bytes: downloaded,
-            total_bytes,
-            percent,
-        });
-    }
-
-    file.flush().await?;
-    drop(file);
-
-    if downloaded < spec.min_valid_bytes {
-        let _ = fs::remove_file(&part_path);
-        bail!(
-            "Descarga incompleta de {} ({downloaded} bytes < {} mínimos esperados)",
-            spec.filename,
-            spec.min_valid_bytes
-        );
-    }
-
-    fs::rename(&part_path, &final_path).with_context(|| {
-        format!(
-            "Error moviendo {} a {}",
-            part_path.display(),
-            final_path.display()
-        )
-    })?;
-
-    let sha256_hex = format!("{:x}", hasher.finalize());
-    log::info!(
-        "Modelo {} descargado ({} MB, sha256: {})",
-        spec.filename,
-        downloaded / (1024 * 1024),
-        &sha256_hex[..16]
-    );
-
-    Ok((final_path, sha256_hex))
-}
-
 /// Elimina cualquier descarga corrupta o parcial para un modelo específico.
 pub fn purge_model(id: &str) -> Result<()> {
     let spec = model_spec(id);
@@ -286,15 +215,4 @@ pub fn purge_model(id: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonicalizes_turbo_aliases_to_fp16_ggml() {
-        assert_eq!(canonical_model_id("large-v3-turbo"), "turbo");
-        assert_eq!(canonical_model_id("turbo"), "turbo");
-        assert_eq!(model_spec("turbo").filename, "ggml-large-v3-turbo.bin");
-        assert_eq!(model_spec("small").filename, "ggml-small.bin");
-        assert_eq!(model_spec("base").filename, "ggml-base.bin");
-    }
-}
+mod tests;

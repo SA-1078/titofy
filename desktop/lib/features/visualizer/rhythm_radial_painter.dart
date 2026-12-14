@@ -158,11 +158,15 @@ class RhythmRadialPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant RhythmRadialPainter oldDelegate) {
-    if (controller != null &&
-        identical(controller, oldDelegate.controller) &&
-        oldDelegate.primaryColor == primaryColor &&
-        oldDelegate.isDark == isDark &&
-        oldDelegate.centerRadius == centerRadius) {
+    // Un cambio de color, tema o radio debe repintar siempre, incluso en
+    // pausa (con el controlador quieto y sin notificaciones).
+    if (oldDelegate.primaryColor != primaryColor ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.centerRadius != centerRadius) {
+      return true;
+    }
+    // Con el mismo controlador, los datos se repintan vía `repaint`.
+    if (controller != null && identical(controller, oldDelegate.controller)) {
       return false;
     }
     return oldDelegate.radialBars != radialBars ||

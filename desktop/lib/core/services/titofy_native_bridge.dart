@@ -8,7 +8,7 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
+import 'native_library_loader.dart';
 
 typedef _FnVoidToStrNative = Pointer<Utf8> Function();
 typedef _FnVoidToStrDart = Pointer<Utf8> Function();
@@ -28,6 +28,8 @@ typedef _FnFreeDart = void Function(Pointer<Utf8>);
 /// sin abrir puertos HTTP, sin procesos externos y sin dependencias de Python.
 class TitofyNativeBridge {
   static TitofyNativeBridge? _instance;
+  // Un fallo de carga se recuerda para no reintentar (y registrar) en cada consulta.
+  static bool _loadFailed = false;
 
   final DynamicLibrary _lib;
   late final _FnFreeDart _freeString;
@@ -43,6 +45,7 @@ class TitofyNativeBridge {
   late final _FnStrToStrDart _postprocess;
   late final _FnStrToStrDart _youtubePlaylist;
   late final _FnStrToStrDart _youtubeStream;
+  late final _FnStrToStrDart _youtubeSearch;
   late final _FnStrToStrDart _youtubeDownload;
   late final _FnMetaDart _readMetadata;
   late final _FnStrToStrDart _analyzeBeats;
@@ -61,6 +64,7 @@ class TitofyNativeBridge {
     _postprocess = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_postprocess');
     _youtubePlaylist = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_youtube_playlist');
     _youtubeStream = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_youtube_stream');
+    _youtubeSearch = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_youtube_search');
     _youtubeDownload = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_youtube_download');
     _readMetadata = _lib.lookupFunction<_FnMetaNative, _FnMetaDart>('titofy_read_metadata');
     _analyzeBeats = _lib.lookupFunction<_FnStrToStrNative, _FnStrToStrDart>('titofy_analyze_beats');
@@ -72,46 +76,31 @@ class TitofyNativeBridge {
   /// Intenta abrir/reutilizar la librería nativa `titofy_ffi` sin lanzar excepción.
   static TitofyNativeBridge? tryInstance() {
     if (_instance != null) return _instance;
+    if (_loadFailed) return null;
     try {
       final lib = _openNativeLibrary();
       _instance = TitofyNativeBridge._(lib);
       return _instance;
     } catch (e) {
+      _loadFailed = true;
       debugPrint('[TitofyNativeBridge] Librería nativa no cargada: $e');
       return null;
     }
   }
 
-  static String get _libFileName {
-    if (Platform.isWindows) return 'titofy_ffi.dll';
-    if (Platform.isMacOS) return 'libtitofy_ffi.dylib';
-    return 'libtitofy_ffi.so';
-  }
-
   static DynamicLibrary _openNativeLibrary() {
-    final name = _libFileName;
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final cwd = Directory.current.path;
-
-    final candidates = <String>[
-      if (Platform.isLinux) p.join(exeDir, 'lib', name),
-      if (Platform.isMacOS) p.join(exeDir, '..', 'Frameworks', name),
-      p.join(exeDir, name),
-      // Rutas de desarrollo (workspace titofy/rust/target/...)
-      p.join(cwd, 'rust', 'target', 'release', name),
-      p.join(cwd, '..', 'rust', 'target', 'release', name),
-      p.join(cwd, 'rust', 'target', 'debug', name),
-      p.join(cwd, '..', 'rust', 'target', 'debug', name),
-      if (Platform.environment['TITOFY_FFI_LIB'] != null)
-        Platform.environment['TITOFY_FFI_LIB']!,
-    ];
-
-    for (final path in candidates) {
-      if (File(path).existsSync()) {
-        return DynamicLibrary.open(path);
-      }
-    }
-    return DynamicLibrary.open(name);
+    final os = Platform.operatingSystem;
+    final candidates = NativeLibraryLoader.candidatePaths(
+      exeDir: File(Platform.resolvedExecutable).parent.path,
+      cwd: Directory.current.path,
+      env: Platform.environment,
+      os: os,
+    );
+    return NativeLibraryLoader.openFirst<DynamicLibrary>(
+      candidates,
+      NativeLibraryLoader.fileNameFor(os),
+      DynamicLibrary.open,
+    );
   }
 
   dynamic _decodeAndFree(Pointer<Utf8> outPtr) {
@@ -143,6 +132,7 @@ class TitofyNativeBridge {
   Map<String, dynamic> initSync(List<String> cacheDirs) =>
       Map<String, dynamic>.from(_callStr(_init, jsonEncode(cacheDirs)) as Map);
 
+  /// Versión síncrona: enumera GPUs en el hilo que la llama. Desde la UI usar [healthAsync].
   Map<String, dynamic> healthSync() =>
       Map<String, dynamic>.from(_callVoid(_health) as Map);
 
@@ -164,6 +154,8 @@ class TitofyNativeBridge {
   Map<String, dynamic> taskStatusSync(String taskId) =>
       Map<String, dynamic>.from(_callStr(_taskStatus, taskId) as Map);
 
+  /// Versión síncrona: serializa la carátula en base64 en el hilo que la llama.
+  /// Desde la UI usar [readMetadataAsync].
   Map<String, dynamic> readMetadataSync(String audioPath, {bool includePicture = true}) {
     final ptr = audioPath.toNativeUtf8();
     try {
@@ -204,6 +196,17 @@ class TitofyNativeBridge {
     });
   }
 
+  static Future<Map<String, dynamic>> youtubeSearchAsync(String query, int limit) {
+    final jsonBody = jsonEncode({'query': query, 'limit': limit});
+    return Isolate.run(() {
+      final bridge = TitofyNativeBridge.tryInstance();
+      if (bridge == null) throw Exception('Motor nativo Rust no disponible');
+      return Map<String, dynamic>.from(
+        bridge._callStr(bridge._youtubeSearch, jsonBody) as Map,
+      );
+    });
+  }
+
   static Future<Map<String, dynamic>> youtubeStreamAsync(String videoId) {
     return Isolate.run(() {
       final bridge = TitofyNativeBridge.tryInstance();
@@ -222,6 +225,24 @@ class TitofyNativeBridge {
       return Map<String, dynamic>.from(
         bridge._callStr(bridge._youtubeDownload, jsonBody) as Map,
       );
+    });
+  }
+
+  /// Salud del motor (enumera GPUs) fuera del hilo de UI.
+  static Future<Map<String, dynamic>> healthAsync() {
+    return Isolate.run(() {
+      final bridge = TitofyNativeBridge.tryInstance();
+      if (bridge == null) throw Exception('Motor nativo Rust no disponible');
+      return bridge.healthSync();
+    });
+  }
+
+  /// Lectura de metadatos (y carátula en base64) fuera del hilo de UI.
+  static Future<Map<String, dynamic>> readMetadataAsync(String audioPath, {bool includePicture = true}) {
+    return Isolate.run(() {
+      final bridge = TitofyNativeBridge.tryInstance();
+      if (bridge == null) throw Exception('Motor nativo Rust no disponible');
+      return bridge.readMetadataSync(audioPath, includePicture: includePicture);
     });
   }
 

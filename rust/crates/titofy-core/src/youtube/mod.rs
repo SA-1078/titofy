@@ -6,6 +6,8 @@
 
 pub mod downloader;
 pub mod extractor;
+pub mod search;
+pub mod ytdlp;
 
 use std::env;
 use std::path::PathBuf;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub use downloader::{download_youtube_audio_track, get_youtube_audio_stream_url};
 pub use extractor::{extract_youtube_metadata, normalize_yt_url};
+pub use search::{search_youtube_tracks, DEFAULT_SEARCH_RESULTS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

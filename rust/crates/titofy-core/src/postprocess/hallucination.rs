@@ -19,9 +19,9 @@ fn hallucination_regexes() -> &'static Vec<Regex> {
             r"(?i)^testo della canzone",
             r"(?i)^song lyrics",
             r"(?i)^precis(?:e|a) transcri",
-            r"(?i)^gracias por ver$",
-            r"(?i)^thanks for watching$",
-            r"(?i)^thank you for watching$",
+            r"(?i)^[¡¿\s]*gracias por ver[\s.!¡¿?]*$",
+            r"(?i)^thanks for watching[\s.!?]*$",
+            r"(?i)^thank you for watching[\s.!?]*$",
             r"(?i)^suscr[ií]bete",
             r"(?i)^subscribe",
             r"(?i)^subtítulos? (?:por|de|realizados)",
@@ -55,15 +55,34 @@ fn hallucination_regexes() -> &'static Vec<Regex> {
     })
 }
 
-/// Detecta repeticiones excesivas de una misma palabra al inicio (equivalente a `^(\w+\s*)\1{3,}`).
+/// Número de repeticiones consecutivas de la misma unidad que se considera alucinación.
+const REPEAT_PREFIX_COUNT: usize = 4;
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Equivalente exacto de la regex Python `(?i)^(\w+\s*)\1{3,}`: una unidad
+/// `\w+\s*` repetida literalmente (sin distinguir mayúsculas) al menos 4 veces
+/// seguidas al inicio. Los signos de puntuación rompen la unidad, así que
+/// "No, no, no, no, no te vayas" NO coincide, mientras que "lalalala" y
+/// "la la la la la" sí.
 fn has_quad_word_prefix(text: &str) -> bool {
-    let words: Vec<String> = text
-        .split_whitespace()
-        .take(4)
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
-    words.len() >= 4 && words[0] == words[1] && words[1] == words[2] && words[2] == words[3]
+    let chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let word_run = chars.iter().take_while(|c| is_word_char(**c)).count();
+    for w in 1..=word_run {
+        let space_run = chars[w..].iter().take_while(|c| c.is_whitespace()).count();
+        for s in 0..=space_run {
+            let unit = &chars[..w + s];
+            let needed = unit.len() * REPEAT_PREFIX_COUNT;
+            if chars.len() >= needed
+                && (1..REPEAT_PREFIX_COUNT).all(|k| &chars[k * unit.len()..(k + 1) * unit.len()] == unit)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Detecta si una línea corresponde a una alucinación típica de Whisper.
@@ -86,21 +105,4 @@ pub fn is_too_short(text: &str, min_chars: usize) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filters_known_hallucinations() {
-        assert!(is_hallucination("Gracias por ver"));
-        assert!(is_hallucination("Subtítulos por Amara.org"));
-        assert!(is_hallucination("la la la la la"));
-        assert!(is_hallucination("♪ ♫ ♪"));
-        assert!(!is_hallucination("Quiero decirte que te amo"));
-    }
-
-    #[test]
-    fn detects_short_lines() {
-        assert!(is_too_short("♪ a", 2));
-        assert!(!is_too_short("Hola", 2));
-    }
-}
+mod tests;

@@ -91,8 +91,10 @@ pub fn analyze_audio_beats<P: AsRef<Path>>(audio_path: P) -> Result<AudioBeatPro
 
 /// Calcula espectro musical de 32 bandas logarítmicas + Spectral Flux multibanda desde PCM mono.
 pub fn stft_profile_from_pcm(samples: &[f32], sample_rate: u32) -> AudioBeatProfile {
+    // `sr` (con piso de 8 kHz) solo sirve para construir la tabla de bandas; la temporización
+    // usa la frecuencia real, de lo contrario `frame_duration` y los beats se desfasarían.
     let sr = sample_rate.max(8_000);
-    let frame_duration = HOP_SIZE as f64 / sr as f64;
+    let frame_duration = HOP_SIZE as f64 / sample_rate.max(1) as f64;
     if samples.len() < FFT_SIZE {
         return AudioBeatProfile {
             frame_duration,
@@ -214,7 +216,8 @@ pub fn stft_profile_from_pcm(samples: &[f32], sample_rate: u32) -> AudioBeatProf
                 + low_energy[i + 2]
                 + low_energy[i + 3])
                 / 6.0;
-            let time = i as f64 * frame_duration;
+            // Instante del centro de la ventana (no de su inicio): evita ~23 ms de adelanto.
+            let time = beat_time(i, sample_rate);
             let prev_t = beats.last().map(|b: &AudioBeatEvent| b.time).unwrap_or(-1.0);
 
             if score > 0.44
@@ -242,6 +245,11 @@ pub fn stft_profile_from_pcm(samples: &[f32], sample_rate: u32) -> AudioBeatProf
         num_bands: NUM_SPECTRUM_BANDS,
         bands_b64,
     }
+}
+
+/// Tiempo (s) del centro de la ventana de análisis `frame_idx`.
+pub(crate) fn beat_time(frame_idx: usize, sample_rate: u32) -> f64 {
+    (frame_idx * HOP_SIZE + FFT_SIZE / 2) as f64 / sample_rate.max(1) as f64
 }
 
 /// Construye la tabla de rangos de bins FFT en escala logarítmica musical (32 Hz → 16 kHz)
@@ -315,45 +323,4 @@ fn fnv1a_31(value: &str) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn separates_bass_mid_and_treble_musical_frequencies() {
-        let sr = 44_100u32;
-        let total = sr as usize; // 1 segundo
-        let make_tone = |freq: f32| -> Vec<f32> {
-            (0..total)
-                .map(|i| (2.0 * PI * freq * i as f32 / sr as f32).sin() * 0.8)
-                .collect()
-        };
-
-        // 1. Mezcla con tono grave (80 Hz) al inicio y agudo (6000 Hz) al final
-        let mut pcm = vec![0.0_f32; total];
-        let low_tone = make_tone(80.0);
-        let high_tone = make_tone(6_000.0);
-        pcm[..total / 2].copy_from_slice(&low_tone[..total / 2]);
-        pcm[total / 2..].copy_from_slice(&high_tone[total / 2..]);
-
-        let profile = stft_profile_from_pcm(&pcm, sr);
-        assert_eq!(profile.num_bands, 32);
-        assert!(!profile.bands_b64.is_empty());
-
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(&profile.bands_b64)
-            .expect("base64");
-        let n_frames = raw.len() / 32;
-        assert!(n_frames > 70);
-
-        // En el primer cuarto debe dominar el grave; en el último cuarto debe dominar el agudo
-        let f_low = n_frames / 4;
-        let f_high = (n_frames * 3) / 4;
-        let bass_energy_early: u32 = raw[f_low * 32..f_low * 32 + 6].iter().map(|&v| v as u32).sum();
-        let treble_energy_early: u32 = raw[f_low * 32 + 22..f_low * 32 + 32].iter().map(|&v| v as u32).sum();
-        assert!(bass_energy_early > treble_energy_early);
-
-        let bass_energy_late: u32 = raw[f_high * 32..f_high * 32 + 6].iter().map(|&v| v as u32).sum();
-        let treble_energy_late: u32 = raw[f_high * 32 + 22..f_high * 32 + 32].iter().map(|&v| v as u32).sum();
-        assert!(treble_energy_late > bass_energy_late);
-    }
-}
+mod tests;

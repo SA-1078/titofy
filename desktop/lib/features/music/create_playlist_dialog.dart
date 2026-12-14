@@ -196,8 +196,11 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
             Center(
               child: TextButton.icon(
                 onPressed: () async {
-                  Navigator.of(context).pop();
-                  await ImportYouTubeDialog.show(context);
+                  // El diálogo de creación sigue abierto (contexto válido) y
+                  // la lista importada se devuelve a quien lo abrió.
+                  final nav = Navigator.of(context);
+                  final imported = await ImportYouTubeDialog.show(context);
+                  if (imported != null && mounted) nav.pop(imported);
                 },
                 icon: const Icon(Icons.smart_display_outlined, color: Colors.redAccent, size: 16),
                 label: Text(

@@ -9,7 +9,10 @@ import '../../features/visualizer/spectrum_controller.dart';
 
 /// Lado derecho del MiniPlayer: Controles de reproducción, volumen, letras y modos
 class MiniPlayerControls extends StatelessWidget {
-  const MiniPlayerControls({super.key});
+  /// En modo compacto (poco ancho) los botones secundarios pasan a un menú ⋯.
+  final bool compact;
+
+  const MiniPlayerControls({super.key, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -77,18 +80,19 @@ class MiniPlayerControls extends StatelessWidget {
         const SizedBox(width: 8),
 
         // Botón de Letras / Karaoke
-        IconButton(
-          tooltip: 'Letras sincronizadas (Karaoke)',
-          icon: Icon(
-            lyrics.lines.isNotEmpty
-                ? Icons.lyrics_rounded
-                : Icons.lyrics_outlined,
-            color: Colors.white,
-            size: 22,
+        if (!compact)
+          IconButton(
+            tooltip: 'Letras sincronizadas (Karaoke)',
+            icon: Icon(
+              lyrics.lines.isNotEmpty
+                  ? Icons.lyrics_rounded
+                  : Icons.lyrics_outlined,
+              color: Colors.white,
+              size: 22,
+            ),
+            splashRadius: 20,
+            onPressed: () => LyricsOverlay.show(context),
           ),
-          splashRadius: 20,
-          onPressed: () => LyricsOverlay.show(context),
-        ),
 
         // Control de Volumen emergente
         PopupMenuButton<double>(
@@ -110,12 +114,15 @@ class MiniPlayerControls extends StatelessWidget {
             PopupMenuItem(
               enabled: false,
               child: StatefulBuilder(
-                builder: (context, setState) => Row(
+                builder: (context, setState) {
+                  // Valor vivo: `volume` capturado quedaría congelado al abrir el menú.
+                  final liveVolume = player.volume;
+                  return Row(
                   children: [
                     Icon(Icons.volume_down_rounded, color: c.primary, size: 20),
                     Expanded(
                       child: Slider(
-                        value: volume,
+                        value: liveVolume,
                         min: 0.0,
                         max: 1.0,
                         activeColor: c.primary,
@@ -126,7 +133,7 @@ class MiniPlayerControls extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '${(volume * 100).round()}%',
+                      '${(liveVolume * 100).round()}%',
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
@@ -134,38 +141,95 @@ class MiniPlayerControls extends StatelessWidget {
                       ),
                     ),
                   ],
-                ),
+                  );
+                },
               ),
             ),
           ],
         ),
 
-        // Botón dedicado para Visualizador de Espectro Neón Desktop
-        IconButton(
-          tooltip: 'Visualizador de Espectro Neón Desktop',
-          icon: const Icon(
-            Icons.graphic_eq_rounded,
-            color: Colors.white,
-            size: 22,
+        if (!compact) ...[
+          // Botón dedicado para Visualizador de Espectro Neón Desktop
+          IconButton(
+            tooltip: 'Visualizador de Espectro Neón Desktop',
+            icon: const Icon(
+              Icons.graphic_eq_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+            splashRadius: 20,
+            onPressed: () => ExpandedPlayerView.show(
+              context,
+              initialMode: VisualizerMode.spectrumOnly,
+            ),
           ),
-          splashRadius: 20,
-          onPressed: () => ExpandedPlayerView.show(
-            context,
-            initialMode: VisualizerMode.spectrumOnly,
-          ),
-        ),
 
-        // Botón de Expansión a Pantalla Completa
-        IconButton(
-          tooltip: 'Abrir Reproductor Completo (Karaoke / Espectro / Híbrido)',
-          icon: const Icon(
-            Icons.open_in_full_rounded,
-            color: Colors.white,
-            size: 20,
+          // Botón de Expansión a Pantalla Completa
+          IconButton(
+            tooltip: 'Abrir Reproductor Completo (Karaoke / Espectro / Híbrido)',
+            icon: const Icon(
+              Icons.open_in_full_rounded,
+              color: Colors.white,
+              size: 20,
+            ),
+            splashRadius: 20,
+            onPressed: () => ExpandedPlayerView.show(context),
           ),
-          splashRadius: 20,
-          onPressed: () => ExpandedPlayerView.show(context),
-        ),
+        ],
+
+        // Modo compacto: acciones secundarias agrupadas en un menú
+        if (compact)
+          PopupMenuButton<String>(
+            tooltip: 'Más opciones',
+            icon: const Icon(
+              Icons.more_horiz_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+            color: AppColors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            onSelected: (v) {
+              switch (v) {
+                case 'lyrics':
+                  LyricsOverlay.show(context);
+                case 'spectrum':
+                  ExpandedPlayerView.show(
+                    context,
+                    initialMode: VisualizerMode.spectrumOnly,
+                  );
+                case 'full':
+                  ExpandedPlayerView.show(context);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'lyrics',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.lyrics_rounded, color: Colors.white),
+                  title: Text('Letras (Karaoke)'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'spectrum',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.graphic_eq_rounded, color: Colors.white),
+                  title: Text('Visualizador de espectro'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'full',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.open_in_full_rounded, color: Colors.white),
+                  title: Text('Reproductor completo'),
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }

@@ -4,6 +4,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'rhythm_types.dart';
+import 'rhythm_bars.dart';
+import 'rhythm_clock.dart';
 import 'rhythm_physics.dart';
 import 'rhythm_sequencer.dart';
 import '../../core/services/audio_beat_analysis_service.dart';
@@ -20,30 +22,13 @@ export 'rhythm_types.dart';
 ///  * Picos flotantes con gravedad y colorPhase dinámico.
 class RhythmVisualizerController extends ChangeNotifier {
   RhythmVisualizerStyle _style = RhythmVisualizerStyle.symmetricBars;
-  static const int numSymmetricBars = 64;
-  static const int numRadialBars = 52;
-  static const int _half = numSymmetricBars ~/ 2;
+  static const int numSymmetricBars = RhythmBars.numSymmetric;
+  static const int numRadialBars = RhythmBars.numRadial;
+  static const int _half = RhythmBars.half;
   double bpm = 126.0;
 
   // ── Estado de barras ───────────────────────────────────────────────────────
-  final List<double> _symmetricBars = List.filled(numSymmetricBars, 0.05);
-  final List<double> _symmetricVel = List.filled(numSymmetricBars, 0.0);
-  final List<double> _symmetricPeaks = List.filled(numSymmetricBars, 0.05);
-  final List<double> _peakHold = List.filled(numSymmetricBars, 0.0);
-  final List<double> _peakVel = List.filled(numSymmetricBars, 0.0);
-  final List<double> _symTargets = List.filled(_half, 0.0);
-  final List<double> _bandBuf = List.filled(_half, 0.0);
-  final List<double> _symSeed = List.generate(
-    numSymmetricBars,
-    (i) => RhythmPhysics.hash(i + 1),
-  );
-  final List<double> _radialBars = List.filled(numRadialBars, 0.05);
-  final List<double> _radialVel = List.filled(numRadialBars, 0.0);
-  final List<double> _radialTargets = List.filled(numRadialBars, 0.0);
-  final List<double> _radSeed = List.generate(
-    numRadialBars,
-    (i) => RhythmPhysics.hash(i + 500),
-  );
+  final RhythmBars _bars = RhythmBars();
   final List<ShockwaveRipple> _shockwaves = [];
 
   // ── Pulsos suavizados (0..1) ───────────────────────────────────────────────
@@ -72,9 +57,9 @@ class RhythmVisualizerController extends ChangeNotifier {
   // ── Getters públicos ───────────────────────────────────────────────────────
   RhythmVisualizerStyle get style => _style;
   bool get isIdleSettled => _isIdleSettled;
-  List<double> get symmetricBars => _symmetricBars;
-  List<double> get symmetricPeaks => _symmetricPeaks;
-  List<double> get radialBars => _radialBars;
+  List<double> get symmetricBars => _bars.symmetricBars;
+  List<double> get symmetricPeaks => _bars.symmetricPeaks;
+  List<double> get radialBars => _bars.radialBars;
   List<ShockwaveRipple> get shockwaves => _shockwaves;
   double get bassPulse => _bassPulse;
   double get snarePulse => _snarePulse;
@@ -101,14 +86,7 @@ class RhythmVisualizerController extends ChangeNotifier {
     _activeAudioProfile = null;
     _bassPulse = _snarePulse = _hatPulse = _energy = 0.0;
     _shockwaves.clear();
-    _bandBuf.fillRange(0, _half, 0.0);
-    _symmetricBars.fillRange(0, numSymmetricBars, 0.05);
-    _symmetricVel.fillRange(0, numSymmetricBars, 0.0);
-    _symmetricPeaks.fillRange(0, numSymmetricBars, 0.05);
-    _peakHold.fillRange(0, numSymmetricBars, 0.0);
-    _peakVel.fillRange(0, numSymmetricBars, 0.0);
-    _radialBars.fillRange(0, numRadialBars, 0.05);
-    _radialVel.fillRange(0, numRadialBars, 0.0);
+    _bars.reset();
     notifyListeners();
   }
 
@@ -143,7 +121,7 @@ class RhythmVisualizerController extends ChangeNotifier {
       _processAudioBeats(audioProfile, t);
       _updateAudioEnvelopes(audioProfile, d, t);
       if (audioProfile.hasSpectrum && audioProfile.numBands == _half) {
-        hasRealSpectrum = audioProfile.sampleBandsAt(t, _bandBuf);
+        hasRealSpectrum = audioProfile.sampleBandsAt(t, _bars.bandBuf);
       }
     } else {
       _advanceClock(d, playbackPositionMs);
@@ -152,11 +130,38 @@ class RhythmVisualizerController extends ChangeNotifier {
     }
 
     if (hasRealSpectrum) {
-      _updateSymmetricFromSpectrum(d);
-      _updateRadialFromSpectrum(d);
+      _bars.updateSymmetricFromSpectrum(
+        d,
+        internalTime: _internalTime,
+        kickT: _kickT,
+        kickVel: _kickVel,
+      );
+      _bars.updateRadialFromSpectrum(d, _bassPulse);
     } else {
-      _updateSymmetric(d);
-      _updateRadial(d);
+      _bars.updateSymmetric(
+        d,
+        internalTime: _internalTime,
+        stepLen: _stepLen,
+        energy: _energy,
+        kickT: _kickT,
+        kickVel: _kickVel,
+        snareT: _snareT,
+        snareVel: _snareVel,
+        hatT: _hatT,
+        hatVel: _hatVel,
+      );
+      _bars.updateRadial(
+        d,
+        internalTime: _internalTime,
+        rotation: _rotation,
+        energy: _energy,
+        kickT: _kickT,
+        kickVel: _kickVel,
+        snareT: _snareT,
+        snareVel: _snareVel,
+        hatT: _hatT,
+        hatVel: _hatVel,
+      );
     }
     _shockwaves.removeWhere((w) => !w.update(d));
 
@@ -175,7 +180,8 @@ class RhythmVisualizerController extends ChangeNotifier {
 
     if (playbackPositionMs != _lastReportedPosMs) {
       _lastReportedPosMs = playbackPositionMs;
-      final double trackSec = playbackPositionMs / 1000.0;
+      // Posición compensada por la latencia de salida de audio (ver rhythm_clock).
+      final double trackSec = compensatedTrackSeconds(playbackPositionMs);
       final double drift = trackSec - _internalTime;
       if (_lastAudioTime < 0.0 || drift.abs() > 0.28) {
         // Cambio de canción, inicio o seek manual: enganche inmediato.
@@ -338,200 +344,6 @@ class RhythmVisualizerController extends ChangeNotifier {
     _energy = RhythmPhysics.follow(_energy, eTarget, d, 10.0, 2.2);
   }
 
-  /// Mapeo espectral real (32 bandas STFT logarítmicas → 64 barras simétricas)
-  /// con envolvente asimétrica estilo CAVA (ataque ultrarrápido, caída musical).
-  void _updateSymmetricFromSpectrum(double d) {
-    final double kickWave = RhythmPhysics.env(
-      _internalTime,
-      _kickT,
-      _kickVel,
-      9.0,
-      0.0,
-    );
-
-    for (int i = 0; i < _half; i++) {
-      final double p = i / (_half - 1);
-      final double band = _bandBuf[i];
-      // Empuje sutil de bombo en las bandas graves centrales (32..180 Hz)
-      final double kickBoost = kickWave * (1.0 - p) * (1.0 - p) * 0.14;
-      final double raw = 0.035 + band * 0.91 + kickBoost;
-      _symTargets[i] = math.min(1.0, math.max(0.035, raw));
-    }
-
-    for (int i = 0; i < _half; i++) {
-      final double a = _symTargets[math.max(0, i - 1)];
-      final double b = _symTargets[math.min(_half - 1, i + 1)];
-      // Suavizado espacial ligero (72 % banda exacta, 28 % vecinas) para mantener
-      // separación clara de notas musicales sin escalones bruscos.
-      final double target = _symTargets[i] * 0.72 + (a + b) * 0.14;
-
-      final int leftIdx = _half - 1 - i;
-      final int rightIdx = _half + i;
-      final double cur = _symmetricBars[leftIdx];
-      // Ataque rápido (44/s ≈ 15 ms) y caída suave (10.5/s ≈ 95 ms)
-      final double next = RhythmPhysics.follow(cur, target, d, 44.0, 10.5);
-      _symmetricBars[leftIdx] = next;
-      _symmetricBars[rightIdx] = next;
-      _symmetricVel[leftIdx] = 0.0;
-      _symmetricVel[rightIdx] = 0.0;
-    }
-
-    RhythmPhysics.updatePeaks(
-      bars: _symmetricBars,
-      peaks: _symmetricPeaks,
-      peakHold: _peakHold,
-      peakVel: _peakVel,
-      count: numSymmetricBars,
-      d: d,
-    );
-  }
-
-  /// Mapeo espectral real de 32 bandas en espejo circular para Onda Radial 360°.
-  void _updateRadialFromSpectrum(double d) {
-    final int halfRad = numRadialBars ~/ 2;
-    for (int i = 0; i < numRadialBars; i++) {
-      final int mirror = i < halfRad ? i : (numRadialBars - 1 - i);
-      final double pos = (mirror / math.max(1, halfRad - 1)) * (_half - 1);
-      final int b0 = pos.floor().clamp(0, _half - 1);
-      final int b1 = (b0 + 1).clamp(0, _half - 1);
-      final double frac = pos - b0;
-      final double band = _bandBuf[b0] * (1.0 - frac) + _bandBuf[b1] * frac;
-      final double target = math.min(
-        1.0,
-        math.max(0.04, 0.05 + band * 0.86 + _bassPulse * 0.10),
-      );
-      _radialBars[i] = RhythmPhysics.follow(_radialBars[i], target, d, 40.0, 10.0);
-      _radialVel[i] = 0.0;
-    }
-  }
-
-  void _updateSymmetric(double d) {
-    final double t = _internalTime;
-    final double swell =
-        0.88 + 0.12 * math.sin(t / (_stepLen * 16.0) * 2 * math.pi);
-    final double hatE = RhythmPhysics.env(
-      _internalTime,
-      _hatT,
-      _hatVel,
-      16.0,
-      0.0,
-    );
-
-    for (int i = 0; i < _half; i++) {
-      final double p = i / (_half - 1);
-      final double seed = _symSeed[i];
-
-      final double kickE = RhythmPhysics.env(
-        _internalTime,
-        _kickT,
-        _kickVel,
-        6.0,
-        p * 0.075,
-      );
-      final double snareE = RhythmPhysics.env(
-        _internalTime,
-        _snareT,
-        _snareVel,
-        7.5,
-        p * 0.03,
-      );
-      final double bell = math.exp(-RhythmPhysics.pw(p - 0.55, 2.0) / 0.045);
-
-      final double idle =
-          0.06 +
-          _energy * 0.05 +
-          (math.sin(t * (1.6 + seed * 2.4) + seed * 6.283 + p * 5.0) * 0.5 +
-                  0.5) *
-              (0.03 + _energy * 0.09);
-
-      final double target =
-          (kickE * (0.20 + 0.70 * RhythmPhysics.pw(1.0 - p, 1.25)) +
-              snareE * bell * 0.80 +
-              hatE * (0.10 + 0.45 * p) * (0.5 + seed) +
-              idle) *
-          swell;
-
-      _symTargets[i] = math.min(1.0, math.max(0.04, target));
-    }
-
-    for (int i = 0; i < _half; i++) {
-      final double a = _symTargets[math.max(0, i - 1)];
-      final double b = _symTargets[math.min(_half - 1, i + 1)];
-      final double smooth = _symTargets[i] * 0.6 + (a + b) * 0.2;
-
-      final int leftIdx = _half - 1 - i;
-      final int rightIdx = _half + i;
-      RhythmPhysics.stepSpring(
-        _symmetricBars,
-        _symmetricVel,
-        leftIdx,
-        smooth,
-        d,
-      );
-      _symmetricBars[rightIdx] = _symmetricBars[leftIdx];
-      _symmetricVel[rightIdx] = _symmetricVel[leftIdx];
-    }
-
-    RhythmPhysics.updatePeaks(
-      bars: _symmetricBars,
-      peaks: _symmetricPeaks,
-      peakHold: _peakHold,
-      peakVel: _peakVel,
-      count: numSymmetricBars,
-      d: d,
-    );
-  }
-
-  void _updateRadial(double d) {
-    final double t = _internalTime;
-    final double kickE = RhythmPhysics.env(
-      _internalTime,
-      _kickT,
-      _kickVel,
-      5.5,
-      0.0,
-    );
-    final double snareE = RhythmPhysics.env(
-      _internalTime,
-      _snareT,
-      _snareVel,
-      7.5,
-      0.0,
-    );
-    final double hatE = RhythmPhysics.env(
-      _internalTime,
-      _hatT,
-      _hatVel,
-      16.0,
-      0.0,
-    );
-
-    for (int i = 0; i < numRadialBars; i++) {
-      final double a = (i / numRadialBars) * 2 * math.pi;
-      final double seed = _radSeed[i];
-      final double spot = RhythmPhysics.pw(
-        math.max(0.0, math.cos(a - _rotation * 1.7)),
-        3.0,
-      );
-
-      final double target =
-          kickE * 0.62 +
-          snareE * (0.15 + 0.55 * spot) +
-          hatE * 0.18 * (0.4 + seed) +
-          (math.sin(a * 4.0 + t * 3.2) * 0.5 + 0.5) * (0.04 + _energy * 0.12) +
-          spot * _energy * 0.08 +
-          0.07;
-      _radialTargets[i] = math.min(1.0, math.max(0.04, target));
-    }
-
-    for (int i = 0; i < numRadialBars; i++) {
-      final double a = _radialTargets[(i - 1 + numRadialBars) % numRadialBars];
-      final double b = _radialTargets[(i + 1) % numRadialBars];
-      final double smooth = _radialTargets[i] * 0.6 + (a + b) * 0.2;
-      RhythmPhysics.stepSpring(_radialBars, _radialVel, i, smooth, d);
-    }
-  }
-
   void _updateIdle(double d) {
     final double decay = 1.0 - math.exp(-5.0 * d);
     _bassPulse += (0.0 - _bassPulse) * decay;
@@ -539,27 +351,7 @@ class RhythmVisualizerController extends ChangeNotifier {
     _hatPulse += (0.0 - _hatPulse) * decay;
     _energy += (0.0 - _energy) * decay;
 
-    double moved = 0.0;
-    for (int i = 0; i < numSymmetricBars; i++) {
-      moved += RhythmPhysics.stepSpring(
-        _symmetricBars,
-        _symmetricVel,
-        i,
-        0.04,
-        d,
-      );
-    }
-    for (int i = 0; i < numRadialBars; i++) {
-      moved += RhythmPhysics.stepSpring(_radialBars, _radialVel, i, 0.03, d);
-    }
-    moved += RhythmPhysics.updatePeaks(
-      bars: _symmetricBars,
-      peaks: _symmetricPeaks,
-      peakHold: _peakHold,
-      peakVel: _peakVel,
-      count: numSymmetricBars,
-      d: d,
-    );
+    double moved = _bars.updateIdle(d);
     _shockwaves.removeWhere((w) => !w.update(d));
 
     if (moved < 0.0004 &&

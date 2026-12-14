@@ -41,6 +41,16 @@ class SpectrumController extends ChangeNotifier {
   double get beatEnergy => _beatEnergy;
   double get bassPulse => _bassPulse;
 
+  /// true cuando todas las barras, picos y pulsos ya cayeron a reposo:
+  /// en pausa ya no hay nada que animar y se puede dejar de actualizar.
+  bool get isSettled {
+    if (_bassPulse > 0.0 || _beatEnergy > 0.0) return false;
+    for (int i = 0; i < numBars; i++) {
+      if (_currentHeights[i] > 0.025 || _peaks[i] > 0.03) return false;
+    }
+    return true;
+  }
+
   void setMode(VisualizerMode mode) {
     _mode = mode;
     notifyListeners();
@@ -56,6 +66,9 @@ class SpectrumController extends ChangeNotifier {
     final double clampedDt = math.min(dt, 0.033);
 
     if (!isPlaying) {
+      // Ya en reposo: nada que animar ni que notificar (evita repintar 60 fps
+      // un espectro quieto mientras la reproducción está en pausa).
+      if (isSettled) return;
       // Caída rápida hacia el reposo en pausa
       final double decayFactor = 1.0 - math.exp(-6.0 * clampedDt);
       for (int i = 0; i < numBars; i++) {

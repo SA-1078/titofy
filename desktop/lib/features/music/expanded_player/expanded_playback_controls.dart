@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/services/player_service.dart';
 import '../../../core/services/library_service.dart';
+import '../../../core/utils/duration_format.dart';
+import '../../../core/utils/seek_math.dart';
 
 /// Barra inferior de controles para el reproductor expandido
 class ExpandedPlaybackControls extends StatelessWidget {
@@ -90,38 +92,49 @@ class ExpandedPlaybackControls extends StatelessWidget {
   }
 }
 
-class _ExpandedProgress extends StatelessWidget {
+class _ExpandedProgress extends StatefulWidget {
   const _ExpandedProgress();
 
-  String _formatTime(Duration d) {
-    final m = d.inMinutes.remainder(60);
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
+  @override
+  State<_ExpandedProgress> createState() => _ExpandedProgressState();
+}
+
+class _ExpandedProgressState extends State<_ExpandedProgress> {
+  /// Valor (ms) mientras el usuario arrastra; null si no hay arrastre.
+  double? _dragMs;
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerService>();
-    final max = player.duration.inSeconds.toDouble() > 0
-        ? player.duration.inSeconds.toDouble()
-        : 1.0;
+    final max = sliderMaxMs(player.duration);
+    final value = _dragMs ?? sliderValueMs(player.position, max);
     return Row(
       children: [
         Text(
-          _formatTime(player.position),
+          formatDuration(
+            _dragMs != null
+                ? Duration(milliseconds: _dragMs!.round())
+                : player.position,
+          ),
           style: TextStyle(fontSize: 11, color: context.colors.textSecondary),
         ),
         Expanded(
           child: Slider(
-            value: player.position.inSeconds.toDouble().clamp(0.0, max),
+            value: value.clamp(0.0, max),
             max: max,
             activeColor: context.colors.primary,
             inactiveColor: context.colors.glassBorder,
-            onChanged: (v) => player.seekTo(Duration(seconds: v.toInt())),
+            // Solo se hace seek al soltar: un seek por cada evento de arrastre
+            // saturaba el motor de audio.
+            onChanged: (v) => setState(() => _dragMs = v),
+            onChangeEnd: (v) {
+              setState(() => _dragMs = null);
+              player.seekTo(Duration(milliseconds: v.round()));
+            },
           ),
         ),
         Text(
-          _formatTime(player.duration),
+          formatDuration(player.duration),
           style: TextStyle(fontSize: 11, color: context.colors.textSecondary),
         ),
       ],

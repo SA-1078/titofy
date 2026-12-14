@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/models/playlist_model.dart';
 import '../../../core/services/database_service.dart';
+import '../../../core/utils/dialog_controllers.dart';
 
 /// Diálogos de gestión para listas de reproducción (Renombrar y Eliminar)
 class PlaylistDialogs {
@@ -15,7 +16,7 @@ class PlaylistDialogs {
     final ctrl = TextEditingController(text: pl.name);
     final descCtrl = TextEditingController(text: pl.description ?? '');
 
-    showDialog(
+    final closed = showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: c.surface,
@@ -66,6 +67,7 @@ class PlaylistDialogs {
         ],
       ),
     );
+    disposeControllersAfterDialog(closed, [ctrl, descCtrl]);
   }
 
   /// Muestra el diálogo de confirmación para eliminar la playlist

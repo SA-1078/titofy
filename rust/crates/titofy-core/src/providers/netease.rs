@@ -5,7 +5,7 @@
 //! Port asíncrono de `backend/lyrics/providers/netease.py`.
 
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::fuzzy;
 use crate::models::{LyricData, LyricSource};
@@ -18,6 +18,15 @@ const CLOUD_SEARCH_URL: &str = "https://music.163.com/api/cloudsearch/pc";
 const LYRIC_URL: &str = "https://music.163.com/api/song/lyric";
 const PROVIDER_NAME: &str = "Fuente 2";
 
+/// Deserializa un valor tolerando `null` (`#[serde(default)]` solo cubre campos ausentes).
+fn null_as_default<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
     result: Option<SearchResult>,
@@ -25,24 +34,24 @@ struct SearchResponse {
 
 #[derive(Debug, Deserialize)]
 struct SearchResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     songs: Vec<NeteaseSong>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct NeteaseSong {
     id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     dt: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     ar: Vec<NeteaseArtist>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct NeteaseArtist {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
 }
 
@@ -112,6 +121,7 @@ pub async fn search(
 async fn cloud_search(client: &Client, query: &str, limit: usize) -> Vec<NeteaseSong> {
     let Ok(resp) = client
         .get(CLOUD_SEARCH_URL)
+        .header(reqwest::header::USER_AGENT, super::BROWSER_USER_AGENT)
         .header("Referer", "https://music.163.com/")
         .header("Cookie", "os=pc")
         .query(&[
@@ -145,6 +155,7 @@ async fn fetch_lyrics(
 ) -> Option<LyricData> {
     let resp = client
         .get(LYRIC_URL)
+        .header(reqwest::header::USER_AGENT, super::BROWSER_USER_AGENT)
         .header("Referer", "https://music.163.com/")
         .header("Cookie", "os=pc")
         .query(&[
@@ -245,3 +256,6 @@ fn pick_best_song<'a>(
         None
     }
 }
+
+#[cfg(test)]
+mod tests;

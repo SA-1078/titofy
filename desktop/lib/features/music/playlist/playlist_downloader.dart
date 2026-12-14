@@ -26,7 +26,7 @@ class PlaylistDownloader {
     final db = context.read<DatabaseService>();
     final library = context.read<LibraryService>();
     final notifs = context.read<NotificationService>();
-    final targetFolder = library.scannedFolder ?? '/home/santiago007/Música';
+    final targetFolder = library.effectiveMusicFolder;
 
     try {
       final res = await api.downloadYouTubeTrack(
@@ -124,7 +124,7 @@ class PlaylistDownloader {
     final db = context.read<DatabaseService>();
     final library = context.read<LibraryService>();
     final notifs = context.read<NotificationService>();
-    final targetFolder = library.scannedFolder ?? '/home/santiago007/Música';
+    final targetFolder = library.effectiveMusicFolder;
 
     int downloadedCount = 0;
 

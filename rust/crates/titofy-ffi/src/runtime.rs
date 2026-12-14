@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use reqwest::Client;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
+use crate::cache_dirs::default_cache_dirs;
 use titofy_core::models::LyricData;
 use titofy_core::providers::build_http_client;
+use titofy_core::whisper::models::build_download_client;
 use titofy_core::whisper::WhisperManager;
 
 static TASK_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -56,19 +58,13 @@ impl EngineRuntime {
                 .build()
                 .expect("No se pudo iniciar el runtime Tokio de titofy-ffi");
 
-            let mut default_cache = Vec::new();
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    default_cache.push(dir.join("lrc"));
-                }
-            }
-
             EngineRuntime {
                 rt,
                 whisper: Arc::new(WhisperManager::new()),
                 http: build_http_client(12),
-                download_http: build_http_client(900),
-                cache_dirs: RwLock::new(default_cache),
+                // Sin timeout total: la descarga vigila la inactividad y reanuda.
+                download_http: build_download_client(),
+                cache_dirs: RwLock::new(default_cache_dirs()),
                 tasks: Mutex::new(HashMap::new()),
                 model_downloads: Mutex::new(HashMap::new()),
             }
@@ -93,56 +89,70 @@ impl EngineRuntime {
         }
     }
 
+    /// Bloquea la tabla de tareas tolerando un mutex envenenado: un panic previo
+    /// no debe impedir que las demás tareas sigan actualizándose y consultándose.
+    pub fn lock_tasks(&self) -> std::sync::MutexGuard<'_, HashMap<String, TaskRecord>> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Registra una tarea nueva purgando antes las terminadas mÃ¡s antiguas.
+    pub fn insert_task(&self, rec: TaskRecord) {
+        let mut tasks = self.lock_tasks();
+        prune_finished(&mut tasks, MAX_FINISHED_ENTRIES, |t| {
+            t.status == "queued" || t.status == "running"
+        });
+        tasks.insert(rec.task_id.clone(), rec);
+    }
+
     pub fn update_task(&self, id: &str, f: impl FnOnce(&mut TaskRecord)) {
-        if let Ok(mut guard) = self.tasks.lock() {
-            if let Some(rec) = guard.get_mut(id) {
-                f(rec);
-            }
+        if let Some(rec) = self.lock_tasks().get_mut(id) {
+            f(rec);
         }
+    }
+
+    /// Marca una tarea como fallida con el mensaje indicado.
+    pub fn fail_task(&self, id: &str, message: impl Into<String>) {
+        let message = message.into();
+        self.update_task(id, |t| {
+            t.status = "error".to_string();
+            t.error = Some(message);
+        });
     }
 }
 
-/// Serializa `LyricData` al contrato JSON exacto que consumen `LyricsService` y `StudioPage`.
-pub fn lyric_data_to_flutter_json(data: &LyricData) -> Value {
-    let lines: Vec<Value> = data
-        .lines
+/// MÃ¡ximo de entradas ya terminadas que se conservan en las tablas de tareas/descargas.
+pub const MAX_FINISHED_ENTRIES: usize = 200;
+
+/// Descarta las entradas terminadas mÃ¡s antiguas cuando superan `max_finished`.
+/// Las entradas activas (`is_active`) nunca se descartan. La antigÃ¼edad se deduce
+/// del nÃºmero secuencial al final de la clave (`tr-000012`); sin Ã©l, del orden alfabÃ©tico.
+pub fn prune_finished<V>(
+    map: &mut HashMap<String, V>,
+    max_finished: usize,
+    is_active: impl Fn(&V) -> bool,
+) {
+    let mut finished: Vec<(u64, String)> = map
         .iter()
-        .map(|line| {
-            let sec = line.start.map(|s| (s * 1000.0).round() / 1000.0);
-            let end_sec = line.end.map(|e| (e * 1000.0).round() / 1000.0);
-            let words: Vec<Value> = line
-                .words
-                .iter()
-                .map(|w| {
-                    json!({
-                        "text": w.text,
-                        "start": (w.start * 1000.0).round() / 1000.0,
-                        "end": (w.end * 1000.0).round() / 1000.0,
-                    })
-                })
-                .collect();
-            json!({
-                "text": line.text,
-                "start": sec,
-                "time": sec.unwrap_or(0.0),
-                "end": end_sec,
-                "words": words,
-            })
+        .filter(|(_, v)| !is_active(v))
+        .map(|(k, _)| {
+            let seq = k.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            (seq, k.clone())
         })
         .collect();
+    if finished.len() <= max_finished {
+        return;
+    }
+    finished.sort();
+    let excess = finished.len() - max_finished;
+    for (_, key) in finished.into_iter().take(excess) {
+        map.remove(&key);
+    }
+}
 
-    json!({
-        "title": data.title,
-        "artist": data.artist,
-        "duration": data.duration,
-        "language": data.language,
-        "source": data.source.as_str(),
-        "lines": lines,
-        "plain_lyrics": data.plain_lyrics.clone().unwrap_or_else(|| data.get_plain_text()),
-        "album": data.album,
-        "provider": data.provider,
-        "metadata": data.metadata,
-        "is_synced": data.is_synced(),
-        "raw_lrc": data.to_lrc(),
-    })
+/// Serializa `LyricData` al contrato JSON que consumen `LyricsService` y `StudioPage`
+/// (misma función que usa el servidor HTTP, para que ambos entreguen lo mismo).
+pub fn lyric_data_to_flutter_json(data: &LyricData) -> Value {
+    titofy_core::lyric_json::lyric_data_to_json(data)
 }

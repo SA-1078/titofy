@@ -6,6 +6,8 @@ import '../../core/services/player_service.dart';
 import '../../core/services/locale_service.dart';
 import 'add_to_playlist_dialog.dart';
 import 'hybrid_lyrics_dialog.dart';
+import 'youtube_search/youtube_search_panel.dart';
+import '../../core/utils/search_match.dart';
 
 /// Vista completa de "Toda la biblioteca" con buscador integrado y controles de reproducción
 class AllTracksPage extends StatefulWidget {
@@ -33,12 +35,9 @@ class _AllTracksPageState extends State<AllTracksPage> {
     final player = context.watch<PlayerService>();
 
     final allTracks = library.tracks;
-    final effectiveQuery = (_query.isNotEmpty ? _query : library.searchQuery).trim().toLowerCase();
+    final effectiveQuery = (_query.isNotEmpty ? _query : library.searchQuery).trim();
     final filtered = allTracks.where((t) {
-      if (effectiveQuery.isEmpty) return true;
-      return t.title.toLowerCase().contains(effectiveQuery) ||
-          t.artist.toLowerCase().contains(effectiveQuery) ||
-          t.album.toLowerCase().contains(effectiveQuery);
+      return matchesSearch(effectiveQuery, [t.title, t.artist, t.album]);
     }).toList();
 
     // Duración total acumulada
@@ -222,7 +221,9 @@ class _AllTracksPageState extends State<AllTracksPage> {
           // ── Lista de Pistas ──────────────────────────────────────────────
           Expanded(
             child: filtered.isEmpty
-                ? Center(
+                ? (effectiveQuery.isNotEmpty
+                    ? YouTubeSearchPanel(query: effectiveQuery, loc: loc)
+                    : Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -253,7 +254,7 @@ class _AllTracksPageState extends State<AllTracksPage> {
                         ],
                       ],
                     ),
-                  )
+                  ))
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 4),
                     physics: const BouncingScrollPhysics(),

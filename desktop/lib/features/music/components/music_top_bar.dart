@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/services/library_service.dart';
 import '../../../core/services/api_service.dart';
+import '../../../core/services/engine_status_text.dart';
 import '../../../core/services/locale_service.dart';
 import '../../../shell/window_controls.dart';
 
@@ -102,8 +103,8 @@ class MusicTopBar extends StatelessWidget {
             onTap: () async {
               if (!api.isOnline) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Iniciando microservicio de IA local (FastAPI en 127.0.0.1:8642)...'),
+                  SnackBar(
+                    content: Text(engineStartingMessage(isNative: api.isNativeEngine, baseUrl: api.baseUrl)),
                     duration: Duration(seconds: 3),
                   ),
                 );

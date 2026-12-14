@@ -17,8 +17,15 @@ class MusicFolderStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final folderPath = library.scannedFolder ?? '/home/santiago007/Música';
-    final folderName = folderPath.split('/').where((s) => s.isNotEmpty).lastOrNull ?? folderPath;
+    // Multiplataforma: carpeta escaneada o la estándar del usuario (~/Música o
+    // ~/Music en Linux/macOS, %USERPROFILE%\Music en Windows). Se separa por
+    // `/` y `\` para obtener el nombre en cualquier sistema.
+    final folderPath = library.effectiveMusicFolder;
+    final folderName = folderPath
+            .split(RegExp(r'[\\/]'))
+            .where((s) => s.isNotEmpty)
+            .lastOrNull ??
+        folderPath;
 
     return Container(
       padding: const EdgeInsets.all(16),

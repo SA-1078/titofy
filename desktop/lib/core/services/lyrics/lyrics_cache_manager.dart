@@ -1,12 +1,33 @@
 // Titofy — Copyright (C) 2026 Titofy
 // Licensed under GNU General Public License v3.0 or later.
 
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../../models/lyric_line.dart';
 
 /// Administrador de caché y resolución en disco para archivos de letras sincronizadas (.lrc)
 class LyricsCacheManager {
+  /// Nombre de archivo de caché único por audio: `{nombre}-{hash8}.lrc`.
+  ///
+  /// Con solo el nombre de archivo, dos pistas con el mismo nombre en carpetas
+  /// distintas ("01 - Intro.mp3") compartían letra. Debe coincidir EXACTAMENTE
+  /// con `lrc_cache_file_name` de Rust (FNV-1a de 32 bits sobre la ruta con `/`
+  /// como separador), porque el motor nativo escribe con ese mismo nombre.
+  static String cacheFileName(String audioPath) {
+    var hash = 0x811c9dc5;
+    for (final b in utf8.encode(audioPath.replaceAll('\\', '/'))) {
+      hash ^= b;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    final segments = audioPath.split(RegExp(r'[\\/]'));
+    final filename = segments.isNotEmpty ? segments.last : audioPath;
+    final dot = filename.lastIndexOf('.');
+    final stem = dot > 0 ? filename.substring(0, dot) : filename;
+    final safe = stem.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    return '$safe-${hash.toRadixString(16).padLeft(8, '0')}.lrc';
+  }
+
   /// Busca si ya existe un archivo .lrc en las carpetas estándar de la CLI o del sistema
   static File? findExistingLrc(String audioPath, {String? artist, String? title}) {
     final file = File(audioPath);
@@ -37,9 +58,10 @@ class LyricsCacheManager {
       '$audioDir/lrc',
     ];
 
-    // 1. Coincidencia exacta de archivo ($baseName.lrc)
+    // 1. Coincidencia exacta de archivo ({nombre}-{hash}.lrc, único por audio)
+    final cacheName = cacheFileName(audioPath);
     for (final cDir in candidateDirs) {
-      final exactCandidate = File('$cDir/$nameWithoutExt.lrc');
+      final exactCandidate = File('$cDir/$cacheName');
       if (exactCandidate.existsSync() && exactCandidate.lengthSync() > 0) {
         return exactCandidate;
       }
@@ -65,7 +87,6 @@ class LyricsCacheManager {
       '../cli/lrc',
       'cli/lrc',
       '$audioDir/lyrics',
-      '/home/santiago007/Documentos/titofy/cli/lrc',
     ];
 
     for (final cliDir in fuzzyDirs) {
@@ -132,17 +153,14 @@ class LyricsCacheManager {
   }) {
     if (lines.isEmpty) return;
     try {
-      final file = File(audioPath);
-      final filename = file.uri.pathSegments.isNotEmpty
-          ? file.uri.pathSegments.last
-          : audioPath.split(Platform.pathSeparator).last;
-      final nameWithoutExt = filename.contains('.')
-          ? filename.substring(0, filename.lastIndexOf('.'))
-          : filename;
-
       final sysTemp = Directory.systemTemp.path;
+      final envLocal = Platform.environment['LOCALAPPDATA'];
+      final envHome = Platform.environment['HOME'];
+      // Mismas carpetas que consulta findExistingLrc (sin rutas personales).
       final targetDirs = [
-        Directory('/home/santiago007/Documentos/titofy/cli/lrc'),
+        if (envLocal != null) Directory('$envLocal/Titofy/lrc'),
+        if (envLocal == null && envHome != null)
+          Directory('$envHome/.local/share/titofy/lrc'),
         Directory('$sysTemp/titofy/lrc'),
       ];
 
@@ -162,7 +180,7 @@ class LyricsCacheManager {
       for (final dir in targetDirs) {
         try {
           if (!dir.existsSync()) dir.createSync(recursive: true);
-          final targetFile = File('${dir.path}/$nameWithoutExt.lrc');
+          final targetFile = File('${dir.path}/${cacheFileName(audioPath)}');
           targetFile.writeAsStringSync(lrcContent, flush: true);
         } catch (_) {}
       }

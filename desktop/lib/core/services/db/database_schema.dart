@@ -2,6 +2,23 @@ import 'package:sqlite3/sqlite3.dart';
 
 /// Creación y migración de tablas para la base de datos SQLite de Titofy
 class DatabaseSchema {
+  /// Versión actual del esquema (`PRAGMA user_version`).
+  ///
+  /// 1 = esquema inicial. 2 = índice `playlist_tracks(track_path)`.
+  /// Para cambios futuros: subir este número y añadir un paso en [migrate].
+  static const int currentVersion = 2;
+
+  /// Crea las tablas y aplica las migraciones pendientes. Devuelve la versión
+  /// resultante. Si la base es de una versión posterior se deja intacta.
+  static int migrate(Database db) {
+    createTables(db);
+    final version = db.select('PRAGMA user_version;').first.values.first as int;
+    if (version >= currentVersion) return version;
+    // v2: el índice se crea con IF NOT EXISTS en createTables (idempotente).
+    db.execute('PRAGMA user_version = $currentVersion;');
+    return currentVersion;
+  }
+
   static void createTables(Database db) {
     db.execute('''
       CREATE TABLE IF NOT EXISTS app_settings (
@@ -56,5 +73,6 @@ class DatabaseSchema {
     db.execute('CREATE INDEX IF NOT EXISTS idx_tracks_favorite ON tracks(is_favorite);');
     db.execute('CREATE INDEX IF NOT EXISTS idx_tracks_last_played ON tracks(last_played_at);');
     db.execute('CREATE INDEX IF NOT EXISTS idx_history_played_at ON playback_history(played_at);');
+    db.execute('CREATE INDEX IF NOT EXISTS idx_playlist_tracks_path ON playlist_tracks(track_path);');
   }
 }

@@ -99,15 +99,26 @@ impl LyricsResolver {
         let mut title = req.title.clone();
         let mut dur_int = round_duration(req.duration);
         let audio_path = req.audio_path.as_deref();
-        let has_local_audio = audio_path.is_some_and(Path::exists);
+        // `Path::exists` es E/S síncrona: se hace en un hilo bloqueante, no en el worker async.
+        let has_local_audio = match req.audio_path.clone() {
+            Some(p) => tokio::task::spawn_blocking(move || p.exists())
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
 
         // ── PASO 0: Identificación por tags embebidos (`lofty`) + nombre de archivo ──
-        if let Some(path) = audio_path.filter(|p| p.exists()) {
+        if let Some(path) = audio_path.filter(|_| has_local_audio) {
             let need_artist = artist.as_deref().map(|a| clean_query(Some(a)).is_empty()).unwrap_or(true);
             let need_title = title.as_deref().map(|t| clean_query(Some(t)).is_empty()).unwrap_or(true);
 
             if need_artist || need_title {
-                let (tag_artist, tag_title, tag_dur) = identify_local_tags(path);
+                // Lectura de tags (lofty) = E/S de disco: fuera del worker async.
+                let tags_path = path.to_path_buf();
+                let (tag_artist, tag_title, tag_dur) =
+                    tokio::task::spawn_blocking(move || identify_local_tags(&tags_path))
+                        .await
+                        .unwrap_or((None, None, None));
                 if need_artist {
                     artist = tag_artist.or(artist);
                 }
@@ -175,10 +186,21 @@ impl LyricsResolver {
                         let orig_title = synced.title.clone();
                         let orig_artist = synced.artist.clone();
 
-                        let calibrated = tokio::task::spawn_blocking(move || {
+                        // Si la calibración falla (panic en spawn_blocking), se conserva la
+                        // letra sincronizada online ya encontrada en lugar de perderla.
+                        let online_copy = synced.clone();
+                        let calibrated = match tokio::task::spawn_blocking(move || {
                             calibrate_synced_lyrics(&whisper, synced, &audio, &eff_model, &lang)
                         })
-                        .await?;
+                        .await
+                        {
+                            Ok(data) => data,
+                            Err(e) => {
+                                log::warn!("Calibración con Whisper falló ({e}); se usa la letra online sin calibrar");
+                                save(&online_copy);
+                                return Ok(Some(online_copy));
+                            }
+                        };
 
                         let mut final_data = calibrated;
                         if final_data.title.is_empty() {
@@ -269,7 +291,7 @@ impl LyricsResolver {
 
         // ── FASE 3 (Nivel 3): Whisper Local Offline ──
         if matches!(req.mode, ResolveMode::AiOnly | ResolveMode::Hybrid) {
-            let Some(audio) = audio_path.filter(|p| p.exists()) else {
+            let Some(audio) = audio_path.filter(|_| has_local_audio) else {
                 if req.mode == ResolveMode::Hybrid {
                     return Ok(None);
                 }

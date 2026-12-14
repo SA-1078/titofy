@@ -22,7 +22,6 @@
  */
 
 const fs = require("fs");
-const { execSync } = require("child_process");
 const chalk = require("chalk");
 const { parseLRC, formatTime } = require("../lrc-parser");
 const AudioManager = require("../audio");
@@ -30,27 +29,14 @@ const SpectrumAnalyzer = require("./spectrum-analyzer");
 const BeatDetector = require("./beat-detector");
 const { renderSpectrum, resetSpectrumRenderer } = require("./spectrum-renderer");
 const { setupKeyboard } = require("../keyboard");
-const { resolveFFprobe } = require("../ffmpeg-resolver");
+const {
+  getExactAudioDuration, spawnSeekedAnalyzer, frozenBeat, restoreTerminal,
+  createResizeHandler, startAutoEndCheck, createUiTick, createStreamWatchdog,
+} = require("./player-helpers");
 const { createLogger } = require("../logger");
 const cfg = require("./config");
 
 const log = createLogger("ascii-player");
-
-function getExactAudioDuration(filePath, systemEnv) {
-  const ffprobeBin = resolveFFprobe();
-  if (!ffprobeBin) return null;
-
-  try {
-    const raw = execSync(
-      `"${ffprobeBin}" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${filePath}"`,
-      { env: systemEnv, encoding: "utf-8" }
-    ).trim();
-    const duration = parseFloat(raw);
-    return isNaN(duration) ? null : duration;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Inicia el reproductor con visualizador ASCII.
@@ -85,8 +71,6 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
     let cleanupKbd = null;
 
     // ─── Timers del sistema ──────────────────────────────────
-    let uiTickInterval = null;
-    let streamWatchdog = null;
 
     // ─── Frame throttle & backpressure ───────────────────────
     const FRAME_TIME = Math.round(1000 / cfg.FPS);
@@ -155,46 +139,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
       attachAnalyzerListeners();
 
       if (position > 0.5) {
-        // Seek: lanzar ffmpeg manualmente con -ss
-        const { resolveFFmpeg } = require("../ffmpeg-resolver");
-        const { spawn } = require("child_process");
-        const ffmpegBin = resolveFFmpeg();
-        if (!ffmpegBin) return;
-
-        const args = [
-          "-re",
-          "-ss", String(position.toFixed(2)),
-          "-i", audioFile,
-          "-f", "s16le",
-          "-acodec", "pcm_s16le",
-          "-ar", String(cfg.SAMPLE_RATE),
-          "-ac", String(cfg.CHANNELS),
-          "-loglevel", "quiet",
-          "pipe:1",
-        ];
-
-        analyzer.process = spawn(ffmpegBin, args, {
-          stdio: ["pipe", "pipe", "ignore"],
-          env: systemEnv,
-        });
-
-        const chunkBytes = cfg.FFT_SIZE * 2;
-
-        analyzer.process.stdout.on("data", (data) => {
-          if (analyzer._destroyed) return;
-          analyzer.lastDataTime = Date.now();
-          analyzer.buffer = Buffer.concat([analyzer.buffer, data]);
-          while (analyzer.buffer.length >= chunkBytes) {
-            const chunk = analyzer.buffer.subarray(0, chunkBytes);
-            analyzer.buffer = analyzer.buffer.subarray(chunkBytes);
-            analyzer._processChunk(chunk);
-          }
-        });
-
-        analyzer.process.on("error", () => { });
-        analyzer.process.on("close", () => {
-          if (!analyzer._destroyed) analyzer.emit("end");
-        });
+        spawnSeekedAnalyzer(analyzer, audioFile, position, systemEnv);
       } else {
         analyzer.start();
       }
@@ -268,10 +213,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
         if (analyzer) analyzer.destroy();
         state.playing = false;
         // Congelar beat visual
-        state.beat = {
-          bassBeat: false, midBeat: false, trebleBeat: false,
-          intensity: 0, colorShift: state.beat.colorShift || 0,
-        };
+        state.beat = frozenBeat(state.beat);
 
         // Iniciar tick lento para actualizar UI (barra de progreso, etc.) sin overdraw
         startUiTick();
@@ -309,10 +251,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
           if (audio) audio.kill();
           if (analyzer) analyzer.destroy();
           state.playing = false;
-          state.beat = {
-            bassBeat: false, midBeat: false, trebleBeat: false,
-            intensity: 0, colorShift: state.beat.colorShift || 0,
-          };
+          state.beat = frozenBeat(state.beat);
         }
       }
 
@@ -357,12 +296,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
       // 3. Restaurar terminal completamente:
       //    Salir del buffer alternativo restaura automáticamente el estado previo
       process.stdout.removeListener("resize", onResize);
-      process.stdout.write(
-        "\x1b[?25h"  +  // mostrar cursor
-        "\x1b[?7h"   +  // restaurar line-wrap
-        "\x1b[0m"    +  // resetear colores
-        "\x1b[?1049l"   // salir del buffer alternativo → restaura pantalla previa
-      );
+      restoreTerminal();
 
       // 4. Cleanup
       setTimeout(() => {
@@ -372,41 +306,10 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
       }, 200);
     }
 
-    // ─── UI Tick (solo cuando pausado, 2 FPS) ────────────────
-    function startUiTick() {
-      stopUiTick();
-      uiTickInterval = setInterval(() => {
-        if (state.exiting) return;
-        doRender();
-      }, 500);
-    }
-
-    function stopUiTick() {
-      if (uiTickInterval) {
-        clearInterval(uiTickInterval);
-        uiTickInterval = null;
-      }
-    }
-
-    // ─── Stream Watchdog ─────────────────────────────────────
-    // Si el stream de FFmpeg muere, congela el frame en vez de renderizar vacío
-    function startStreamWatchdog() {
-      stopStreamWatchdog();
-      streamWatchdog = setInterval(() => {
-        if (state.exiting || !state.playing) return;
-        if (analyzer && !analyzer.isStreamAlive()) {
-          // Stream muerto — NO renderizar, mantener último frame válido
-          log.info("Stream watchdog: sin datos, congelando frame");
-        }
-      }, cfg.STREAM_DEAD_MS);
-    }
-
-    function stopStreamWatchdog() {
-      if (streamWatchdog) {
-        clearInterval(streamWatchdog);
-        streamWatchdog = null;
-      }
-    }
+    // ─── UI Tick (solo cuando pausado, 2 FPS) y Stream Watchdog ──
+    const { start: startUiTick, stop: stopUiTick } = createUiTick(state, () => doRender());
+    const { start: startStreamWatchdog, stop: stopStreamWatchdog } =
+      createStreamWatchdog(state, () => analyzer, log);
 
     // ─── Inicialización ──────────────────────────────────────
     // Entrar al buffer alternativo + limpiar + ocultar cursor + deshabilitar wrap
@@ -431,16 +334,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
     }
 
     // Resize handler
-    let resizeTimeout = null;
-    const onResize = () => {
-      if (state.exiting) return;
-      if (resizeTimeout) clearTimeout(resizeTimeout);
-      resizeTimeout = setTimeout(() => {
-        resetSpectrumRenderer();
-        process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
-        doRender();
-      }, 100);
-    };
+    const onResize = createResizeHandler(state, doRender);
     process.stdout.on("resize", onResize);
 
     // Keyboard
@@ -465,15 +359,7 @@ function startAsciiPlayer(audioFile, lrcFile, systemEnv) {
 
     // Auto-end si no hay audio
     if (!hasAudio) {
-      const autoEndCheck = setInterval(() => {
-        if (state.exiting) { clearInterval(autoEndCheck); return; }
-        if (getElapsed() >= totalDuration && !state.finished) {
-          state.finished = true;
-          state.playing = false;
-          doRender();
-          clearInterval(autoEndCheck);
-        }
-      }, 1000);
+      startAutoEndCheck(state, getElapsed, totalDuration, doRender);
     }
 
     // Signal handlers

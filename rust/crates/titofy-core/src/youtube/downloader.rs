@@ -11,41 +11,40 @@ use std::sync::OnceLock;
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 use serde_json::Value;
-use tokio::process::Command;
 
-use crate::youtube::{resolve_yt_dlp_binary, YouTubeDownloadResult, YouTubeStreamResult};
+use crate::youtube::extractor::is_valid_youtube_id;
+use crate::youtube::{ytdlp, YouTubeDownloadResult, YouTubeStreamResult};
 
 /// Obtiene la URL CDN directa de audio para reproducción en streaming vía `media_kit`.
 pub async fn get_youtube_audio_stream_url(video_id: &str) -> Result<YouTubeStreamResult> {
     let clean_id = video_id.trim_start_matches("youtube:").trim();
-    if clean_id.is_empty() {
+    if !is_valid_youtube_id(clean_id) {
         bail!("ID de vídeo de YouTube no válido.");
     }
 
-    let bin = resolve_yt_dlp_binary()
-        .context("No se encontró el binario standalone 'yt-dlp' en bin/ ni en PATH")?;
     let url = format!("https://www.youtube.com/watch?v={clean_id}");
 
-    let out = Command::new(bin)
-        .args([
+    let out = ytdlp::run_yt_dlp(
+        &ytdlp::os_args([
             "-f",
             "bestaudio[ext=m4a]/bestaudio/best",
             "--dump-single-json",
+            "--no-playlist",
             "--no-warnings",
             "--skip-download",
-            "--no-check-certificates",
             "--socket-timeout",
             "15",
-            &url,
-        ])
-        .output()
-        .await
-        .context("Error invocando yt-dlp para obtener stream")?;
+            url.as_str(),
+        ]),
+        ytdlp::QUICK_TIMEOUT,
+    )
+    .await
+    .context("Error invocando yt-dlp para obtener stream")?;
 
     if !out.status.success() {
         bail!(
             "yt-dlp no pudo resolver el flujo de audio: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            ytdlp::stderr_text(&out)
         );
     }
 
@@ -76,12 +75,9 @@ pub async fn download_youtube_audio_track(
     target_folder: Option<&Path>,
 ) -> Result<YouTubeDownloadResult> {
     let clean_id = video_id.trim_start_matches("youtube:").trim();
-    if clean_id.is_empty() {
+    if !is_valid_youtube_id(clean_id) {
         bail!("ID de vídeo de YouTube no válido.");
     }
-
-    let bin = resolve_yt_dlp_binary()
-        .context("No se encontró el binario standalone 'yt-dlp' en bin/ ni en PATH")?;
 
     let dest_dir = resolve_download_folder(target_folder)?;
     let raw_name = match (artist, title) {
@@ -90,51 +86,46 @@ pub async fn download_youtube_audio_track(
         _ => format!("youtube_{clean_id}"),
     };
     let safe_name = sanitize_filename(&raw_name, clean_id);
-    let out_template = dest_dir.join(format!("{safe_name}.%(ext)s"));
+    // En las plantillas `-o` de yt-dlp `%` es especial: "100% Pure Love" daría
+    // "Error in output template". Se escapa como `%%` (carpeta y nombre); el
+    // `safe_name` sin escapar se sigue usando para buscar el archivo final.
+    let out_template = format!(
+        "{}{}{}.%(ext)s",
+        dest_dir.to_string_lossy().replace('%', "%%"),
+        std::path::MAIN_SEPARATOR,
+        safe_name.replace('%', "%%"),
+    );
     let url = format!("https://www.youtube.com/watch?v={clean_id}");
 
-    let out = Command::new(bin)
-        .args([
-            "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
-            "-o",
-        ])
-        .arg(&out_template)
-        .args([
-            "--no-warnings",
-            "--no-check-certificates",
-            "--socket-timeout",
-            "30",
-            "--print",
-            "after_move:filepath",
-            &url,
-        ])
-        .output()
+    let mut args = ytdlp::os_args(["-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best", "-o"]);
+    args.push(out_template.into());
+    args.extend(ytdlp::os_args([
+        "--no-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "30",
+        "--print",
+        "after_move:filepath",
+        url.as_str(),
+    ]));
+    let out = ytdlp::run_yt_dlp(&args, ytdlp::DOWNLOAD_TIMEOUT)
         .await
         .context("Error ejecutando yt-dlp para descarga")?;
 
     if !out.status.success() {
         bail!(
             "Error descargando audio de YouTube: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            ytdlp::stderr_text(&out)
         );
     }
 
-    let printed_path = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && Path::new(l).exists())
-        .map(PathBuf::from);
-
-    let final_path = printed_path
-        .or_else(|| {
-            [".m4a", ".mp3", ".opus", ".webm", ".aac"]
-                .iter()
-                .map(|ext| dest_dir.join(format!("{safe_name}{ext}")))
-                .find(|p| p.exists())
-        })
-        .unwrap_or_else(|| dest_dir.join(format!("{safe_name}.m4a")));
+    let final_path = locate_downloaded_file(&ytdlp::stdout_text(&out), &dest_dir, &safe_name)
+        .with_context(|| {
+            format!(
+                "yt-dlp terminó pero no se encontró el archivo descargado en '{}'",
+                dest_dir.display()
+            )
+        })?;
 
     let file_size = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
     let filename = final_path
@@ -156,22 +147,69 @@ pub async fn download_youtube_audio_track(
     })
 }
 
-fn sanitize_filename(raw: &str, fallback_id: &str) -> String {
+/// Localiza el archivo final: primero la ruta impresa por `--print after_move:filepath`
+/// (que existe en disco) y, si no, `{safe_name}.{ext}` en la carpeta de destino.
+/// Devuelve `None` si no existe ninguno (no se debe informar éxito con una ruta inventada).
+pub(crate) fn locate_downloaded_file(
+    stdout: &str,
+    dest_dir: &Path,
+    safe_name: &str,
+) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && Path::new(l).exists())
+        .map(PathBuf::from)
+        .or_else(|| {
+            [".m4a", ".mp3", ".opus", ".webm", ".aac"]
+                .iter()
+                .map(|ext| dest_dir.join(format!("{safe_name}{ext}")))
+                .find(|p| p.exists())
+        })
+}
+
+/// Longitud máxima (en caracteres) del nombre de archivo, sin extensión.
+const MAX_FILENAME_CHARS: usize = 120;
+
+/// Nombres reservados de dispositivos en Windows (con cualquier extensión).
+fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
+pub(crate) fn sanitize_filename(raw: &str, fallback_id: &str) -> String {
     static BAD_CHARS: OnceLock<Regex> = OnceLock::new();
     let re = BAD_CHARS.get_or_init(|| Regex::new(r#"[\\/*?:"<>|]"#).unwrap());
-    let cleaned = re.replace_all(raw, "").trim().to_string();
+    let no_bad = re.replace_all(raw, "");
+    let no_ctrl: String = no_bad.chars().filter(|c| !c.is_control()).collect();
+    // Longitud acotada por caracteres y sin puntos/espacios finales (inválidos en Windows).
+    let truncated: String = no_ctrl.trim().chars().take(MAX_FILENAME_CHARS).collect();
+    let cleaned = truncated.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if cleaned.is_empty() {
         format!("youtube_{fallback_id}")
+    } else if is_reserved_windows_name(cleaned) {
+        format!("_{cleaned}")
     } else {
-        cleaned
+        cleaned.to_string()
     }
 }
 
 fn resolve_download_folder(target: Option<&Path>) -> Result<PathBuf> {
     if let Some(dir) = target {
-        if dir.exists() {
+        if dir.is_dir() {
             return Ok(dir.to_path_buf());
         }
+        // Carpeta pedida explícitamente que no existe: se crea; si no se puede, es un error
+        // (antes se ignoraba en silencio y se descargaba en otra carpeta).
+        fs::create_dir_all(dir).with_context(|| {
+            format!("No se pudo crear la carpeta de descarga '{}'", dir.display())
+        })?;
+        return Ok(dir.to_path_buf());
     }
     if let Some(user_dirs) = directories::UserDirs::new() {
         if let Some(audio_dir) = user_dirs.audio_dir() {
@@ -186,3 +224,6 @@ fn resolve_download_folder(target: Option<&Path>) -> Result<PathBuf> {
     fs::create_dir_all(&fallback)?;
     Ok(fallback)
 }
+
+#[cfg(test)]
+mod tests;

@@ -122,7 +122,7 @@ void main() {
   float spanW = max(120.0, w - marginX * 2.0);
   float uSpan = clamp((px.x - marginX) / spanW, 0.0, 1.0);
   float distCenter = abs(uSpan * 2.0 - 1.0); // 0 en centro, 1 en extremos
-  float edgeFade = smoothstep(0.0, 0.08, uSpan) * smoothstep(1.0, 0.92, uSpan);
+  float edgeFade = smoothstep(0.0, 0.08, uSpan) * (1.0 - smoothstep(0.92, 1.0, uSpan));
 
   vec4 acc = vec4(0.0);
 
@@ -165,7 +165,7 @@ void main() {
       float dy = axisY - px.y;
 
       // Velo cristalino suave bajo la onda 1
-      float fill1 = smoothstep(waveH1 + 3.0, waveH1 - 2.0, dy) *
+      float fill1 = (1.0 - smoothstep(waveH1 - 2.0, waveH1 + 3.0, dy)) *
                     smoothstep(0.0, 10.0, dy) *
                     mix(0.35, 1.0, dy / max(waveH1, 1.0));
       float aFill1 = fill1 * (0.09 + energy * 0.08) * mix(0.65, 1.0, isDark);
@@ -192,7 +192,7 @@ void main() {
       float dy = px.y - axisY;
       float reflFade = exp(-dy / max(maxDown * 0.52, 1.0));
       float reflWaveH = waveH1 * 0.54;
-      float rFill = smoothstep(reflWaveH + 8.0, reflWaveH - 4.0, dy) * reflFade;
+      float rFill = (1.0 - smoothstep(reflWaveH - 4.0, reflWaveH + 8.0, dy)) * reflFade;
       float aRefl = rFill * (0.07 + energy * 0.06) * mix(0.55, 1.0, isDark);
       if (aRefl > 0.002) {
         acc = blendOver(vec4(waveCol1 * aRefl, aRefl), acc);
@@ -206,6 +206,39 @@ void main() {
   // Barras esbeltas (46 % del paso) con aire limpio entre ellas
   float barW = clamp(stepW * 0.46, 2.2, 7.5);
   float corner = barW * 0.5;
+
+  // ── 3-pre. Halo neón y destello de punta (independientes del límite de columna)
+  // El halo (hasta ~14 px) y el destello se extienden más allá del paso de
+  // columna: se acumulan las contribuciones de las columnas vecinas (-1..+1)
+  // para que no haya costuras verticales cuando los graves son altos.
+  float haloIdx0 = floor((px.x - marginX) / stepW);
+  if (px.y <= axisY + 1.0) {
+    for (int k = -1; k <= 1; k++) {
+      float j = haloIdx0 + float(k);
+      if (j < 0.0 || j >= COUNT) continue;
+      int bandJ = (j < 32.0) ? int(31.0 - j) : int(j - 32.0);
+      float dJ = float(bandJ) / 31.0;
+      float levelJ = clamp(getBar(bandJ), 0.02, 1.0);
+      float wingJ = 0.82 + 0.18 * (1.0 - dJ * dJ);
+      float barHJ = max(5.0, levelJ * maxUp * wingJ);
+      float cxJ = marginX + (j + 0.5) * stepW;
+      float topJ = axisY - barHJ;
+      vec3 colJ = sampleCrystalPalette(dJ);
+
+      vec2 bCenterJ = vec2(cxJ, (topJ + axisY + corner) * 0.5);
+      vec2 bHalfJ = vec2(barW * 0.5, (barHJ + corner) * 0.5);
+      float dBarJ = sdRoundedBox(px - bCenterJ, bHalfJ, corner);
+
+      // Halo neón analítico alrededor de la barra fina
+      float glowRad = 6.5 + bassPulse * 8.0;
+      float glowStr = (0.14 + bassPulse * 0.26 + levelJ * 0.20) * mix(0.20, 0.78, isDark);
+      float halo = exp(-max(dBarJ, 0.0) / glowRad) * glowStr;
+      if (halo > 0.002) {
+        float ha = clamp(halo, 0.0, 0.65);
+        acc = blendOver(vec4(colJ * ha, ha), acc);
+      }
+    }
+  }
 
   float rawIdx = floor((px.x - marginX) / stepW);
   if (rawIdx >= 0.0 && rawIdx < COUNT) {
@@ -229,15 +262,6 @@ void main() {
       vec2 bHalf = vec2(barW * 0.5, (barH + corner) * 0.5);
       float dBar = sdRoundedBox(px - bCenter, bHalf, corner);
 
-      // Halo neón analítico alrededor de la barra fina
-      float glowRad = 6.5 + bassPulse * 8.0;
-      float glowStr = (0.14 + bassPulse * 0.26 + level * 0.20) * mix(0.20, 0.78, isDark);
-      float halo = exp(-max(dBar, 0.0) / glowRad) * glowStr;
-      if (halo > 0.002) {
-        float ha = clamp(halo, 0.0, 0.65);
-        acc = blendOver(vec4(barCol * ha, ha), acc);
-      }
-
       // Cuerpo de barra con filamento interno de cristal + punta luminosa
       float barMask = 1.0 - smoothstep(-0.65, 0.65, dBar);
       if (barMask > 0.001) {
@@ -259,18 +283,6 @@ void main() {
         col = mix(col, vec3(1.0), clamp(tipGlow * mix(0.55, 0.92, isDark), 0.0, 0.92));
 
         acc = blendOver(vec4(col * barMask, barMask), acc);
-      }
-
-      // Destello óptico en la punta de cada barra activa
-      if (level > 0.14) {
-        float dTip = length(px - vec2(barCx, barTop + corner * 0.6));
-        float tipFlare = exp(-dTip / (4.5 + level * 5.0)) *
-                         (0.22 + level * 0.32 + snarePulse * 0.18) *
-                         mix(0.28, 0.85, isDark);
-        if (tipFlare > 0.002) {
-          vec3 flareCol = mix(barCol, vec3(1.0), 0.55);
-          acc = blendOver(vec4(flareCol * tipFlare, tipFlare), acc);
-        }
       }
 
       // Micro-destello de pico integrado (solo aparece cerca al caer un golpe)
@@ -317,6 +329,29 @@ void main() {
           vec3 rCol = mix(barCol, mix(barCol, vec3(1.0), 0.25), (1.0 - progress) * 0.25);
           acc = blendOver(vec4(rCol * rAlpha, rAlpha), acc);
         }
+      }
+    }
+  }
+
+  // ── 3-post. Destello óptico en la punta de cada barra activa (con vecinas) ─
+  if (px.y <= axisY + 1.0) {
+    for (int k = -1; k <= 1; k++) {
+      float j = haloIdx0 + float(k);
+      if (j < 0.0 || j >= COUNT) continue;
+      int bandJ = (j < 32.0) ? int(31.0 - j) : int(j - 32.0);
+      float dJ = float(bandJ) / 31.0;
+      float levelJ = clamp(getBar(bandJ), 0.02, 1.0);
+      if (levelJ <= 0.14) continue;
+      float wingJ = 0.82 + 0.18 * (1.0 - dJ * dJ);
+      float topJ = axisY - max(5.0, levelJ * maxUp * wingJ);
+      float cxJ = marginX + (j + 0.5) * stepW;
+      float dTip = length(px - vec2(cxJ, topJ + corner * 0.6));
+      float tipFlare = exp(-dTip / (4.5 + levelJ * 5.0)) *
+                       (0.22 + levelJ * 0.32 + snarePulse * 0.18) *
+                       mix(0.28, 0.85, isDark);
+      if (tipFlare > 0.002) {
+        vec3 flareCol = mix(sampleCrystalPalette(dJ), vec3(1.0), 0.55);
+        acc = blendOver(vec4(flareCol * tipFlare, tipFlare), acc);
       }
     }
   }

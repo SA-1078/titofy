@@ -16,6 +16,7 @@ import '../features/settings/settings_page.dart';
 import 'nav_rail.dart';
 import 'mini_player.dart';
 import 'app_top_bar.dart';
+import 'shortcut_focus.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -29,10 +30,33 @@ class _AppShellState extends State<AppShell> {
   int? _selectedPlaylistId;
 
   late final List<Widget> _pages;
+  late final PlayerService _player;
+  int _shownErrorSeq = 0;
+
+  /// Muestra un aviso cuando el reproductor reporta un error nuevo.
+  void _onPlayerChanged() {
+    final seq = _player.playbackErrorSeq;
+    final msg = _player.playbackError;
+    if (!mounted || seq == _shownErrorSeq || msg == null) return;
+    _shownErrorSeq = seq;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: Theme.of(context).colorScheme.error,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 8),
+          showCloseIcon: true,
+        ),
+      );
+  }
 
   @override
   void initState() {
     super.initState();
+    _player = context.read<PlayerService>();
+    _player.addListener(_onPlayerChanged);
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     _pages = [
       MusicPage(
@@ -57,6 +81,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    _player.removeListener(_onPlayerChanged);
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     super.dispose();
   }
@@ -91,20 +116,10 @@ class _AppShellState extends State<AppShell> {
       return true;
     }
 
-    // ── 2. PROTECCIÓN DE EDICIÓN DE TEXTO ──
-    // Si el usuario escribe en un campo de texto (buscador, crear playlist, etc.), no interceptar teclas normales
-    final primaryFocus = FocusManager.instance.primaryFocus;
-    if (primaryFocus != null) {
-      final debugLabel = primaryFocus.debugLabel?.toLowerCase() ?? '';
-      if (debugLabel.contains('editable') || debugLabel.contains('textfield')) {
-        return false;
-      }
-      final ctx = primaryFocus.context;
-      if (ctx != null) {
-        if (ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null) {
-          return false;
-        }
-      }
+    // ── 2. PROTECCIÓN DE CONTROLES CON TECLADO PROPIO ──
+    // Campos de texto, sliders y menús usan espacio/flechas/letras: no interceptarlas.
+    if (focusBlocksGlobalShortcuts(FocusManager.instance.primaryFocus)) {
+      return false;
     }
 
     // ── 3. TECLA ESCAPE (Cierra modales o regresa a la pantalla principal) ──

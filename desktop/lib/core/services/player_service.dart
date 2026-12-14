@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
+import 'player_completion.dart';
+import 'playback_error.dart';
 import 'library_service.dart';
 import 'lyrics_service.dart';
 import 'database_service.dart';
@@ -23,6 +25,11 @@ class PlayerService extends ChangeNotifier {
   bool _isPlaying = false;
   bool _isResolvingStream = false;
   int _streamRequestId = 0;
+
+  /// Se incrementa en cada `playTrack`, incluso si es la misma pista, para que
+  /// los visualizadores sepan que deben volver a pedir el perfil acústico.
+  int _playSession = 0;
+  int get playSession => _playSession;
   int _analysisRequestId = 0;
   bool _analysisInProgress = false;
   String? _analysisPath;
@@ -71,6 +78,34 @@ class PlayerService extends ChangeNotifier {
 
   final List<dynamic> _subscriptions = [];
 
+  String? _playbackError;
+  int _playbackErrorSeq = 0;
+  DateTime? _lastErrorAt;
+
+  /// Último error de reproducción, ya traducido para el usuario.
+  String? get playbackError => _playbackError;
+
+  /// Contador que sube con cada error nuevo, para que la UI muestre un aviso por error.
+  int get playbackErrorSeq => _playbackErrorSeq;
+
+  void _reportPlaybackError(String raw) {
+    final now = DateTime.now();
+    final msg = friendlyPlaybackError(raw);
+    // mpv repite el mismo error varias veces seguidas: un solo aviso cada 5 s.
+    if (msg == _playbackError &&
+        _lastErrorAt != null &&
+        now.difference(_lastErrorAt!) < const Duration(seconds: 5)) {
+      return;
+    }
+    _playbackError = msg;
+    _lastErrorAt = now;
+    _playbackErrorSeq++;
+    notifyListeners();
+  }
+
+  /// `true` cuando la pista actual llegó a avanzar su posición (se oyó algo).
+  bool _hasPlayedCurrent = false;
+
   void _subscribeToStreams() {
     _subscriptions.add(
       _player.stream.playing.listen((playing) {
@@ -82,6 +117,7 @@ class PlayerService extends ChangeNotifier {
     _subscriptions.add(
       _player.stream.position.listen((pos) {
         _position = pos;
+        if (pos > Duration.zero) _hasPlayedCurrent = true;
         _lyricsService?.updatePosition(pos);
 
         // La letra se actualiza siempre, pero la UI no necesita reconstruirse
@@ -112,7 +148,24 @@ class PlayerService extends ChangeNotifier {
 
     _subscriptions.add(
       _player.stream.completed.listen((completed) {
-        if (completed) next();
+        if (shouldAdvanceOnCompleted(
+          completed: completed,
+          hasPlayed: _hasPlayedCurrent,
+        )) {
+          next();
+        } else if (completed) {
+          debugPrint(
+            '[PlayerService] "completed" sin reproducir nada (no se pudo abrir '
+            '${_currentTrack?.path}); no se avanza para evitar un bucle.',
+          );
+        }
+      }),
+    );
+
+    _subscriptions.add(
+      _player.stream.error.listen((error) {
+        debugPrint('[PlayerService] Error de mpv/media_kit: $error');
+        _reportPlaybackError(error);
       }),
     );
   }
@@ -135,6 +188,12 @@ class PlayerService extends ChangeNotifier {
     }
 
     _currentTrack = track;
+    _hasPlayedCurrent = false;
+    ++_playSession;
+    // Invalida cualquier resolución de stream remoto aún en curso: sin esto, un
+    // stream de YouTube que termine de resolverse después pisaría a esta pista.
+    ++_streamRequestId;
+    _isResolvingStream = false;
     ++_analysisRequestId;
     _analysisPath = null;
     _analysisInProgress = false;

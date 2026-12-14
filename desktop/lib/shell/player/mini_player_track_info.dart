@@ -8,7 +8,10 @@ import '../../features/music/add_to_playlist_dialog.dart';
 
 /// Lado izquierdo del MiniPlayer: Carátula, Título, Artista, Favorito y Atajos
 class MiniPlayerTrackInfo extends StatelessWidget {
-  const MiniPlayerTrackInfo({super.key});
+  /// En modo compacto se omite el acceso rápido a "añadir a lista".
+  final bool compact;
+
+  const MiniPlayerTrackInfo({super.key, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -180,7 +183,7 @@ class MiniPlayerTrackInfo extends StatelessWidget {
           ),
 
         // Acceso rápido para añadir a lista
-        if (track != null)
+        if (track != null && !compact)
           IconButton(
             tooltip: 'Añadir a lista de reproducción (Acceso rápido)',
             icon: const Icon(

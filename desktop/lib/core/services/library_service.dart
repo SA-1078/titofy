@@ -1,48 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import '../models/track.dart';
 import 'database_service.dart';
 import 'titofy_native_bridge.dart';
 
-/// Modelo de pista musical real con metadatos y estado de favoritos
-class Track {
-  final String path;
-  final String title;
-  final String artist;
-  final String album;
-  final Duration duration;
-  final Uint8List? artwork;
-  bool isFavorite;
-
-  Track({
-    required this.path,
-    required this.title,
-    required this.artist,
-    required this.album,
-    required this.duration,
-    this.artwork,
-    this.isFavorite = false,
-  });
-
-  String get durationFormatted {
-    if (duration == Duration.zero) return '--:--';
-    final m = duration.inMinutes.remainder(60);
-    final s = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  /// Indica si la pista es una referencia remota (ej: YouTube) sin archivo local garantizado
-  bool get isRemote => path.startsWith('youtube:');
-
-  /// Identificador del servicio remoto (ej: video_id)
-  String? get remoteId => isRemote ? path.substring(8) : null;
-
-  /// Indica si existe un archivo físico de audio accesible en disco
-  bool get hasLocalAudio => !isRemote && File(path).existsSync();
-}
+export '../models/track.dart';
 
 /// Servicio de biblioteca musical exclusivo para archivos locales reales
 class LibraryService extends ChangeNotifier {
@@ -73,9 +38,32 @@ class LibraryService extends ChangeNotifier {
   String? get scannedFolder {
     if (_scanFolder != null && _scanFolder!.isNotEmpty) return _scanFolder;
     final fromDb = _dbService?.getSetting('music_folder');
-    if (fromDb != null && fromDb.isNotEmpty) return fromDb;
-    const defaultPath = '/home/santiago007/Música';
-    if (Directory(defaultPath).existsSync()) return defaultPath;
+    if (fromDb != null && fromDb.isNotEmpty && Directory(fromDb).existsSync()) {
+      return fromDb;
+    }
+    return systemMusicFolder();
+  }
+
+  /// Carpeta a usar para descargas y rescaneos: la escaneada/guardada, o la
+  /// estándar del sistema aunque aún no exista (`~/Music`).
+  String get effectiveMusicFolder {
+    final f = scannedFolder;
+    if (f != null) return f;
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
+    return '$home${Platform.pathSeparator}Music';
+  }
+
+  /// Carpeta de música estándar del sistema (`~/Música` o `~/Music`), o null
+  /// si no existe ninguna. Única fuente del valor por defecto en toda la app.
+  static String? systemMusicFolder() {
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    if (home == null || home.isEmpty) return null;
+    for (final name in const ['Música', 'Music']) {
+      final dir = Directory('$home${Platform.pathSeparator}$name');
+      if (dir.existsSync()) return dir.path;
+    }
     return null;
   }
 
@@ -87,26 +75,26 @@ class LibraryService extends ChangeNotifier {
     'mp4', 'mkv', 'webm', 'mov', 'avi',
   };
 
-  LibraryService() {
-    _loadInitialMusicFolder();
-  }
+  bool _initialFolderResolved = false;
+  int _scanSeq = 0;
 
+  /// Carátulas embebidas por encima de este tamaño (base64) se ignoran al
+  /// escanear: decodificarlas todas bloqueaba el escaneo y disparaba la memoria.
+  static const int _maxArtworkBase64Chars = 3 * 1024 * 1024;
+
+  /// Escanea la carpeta guardada (o, si no hay, la de música del sistema).
+  /// Debe ejecutarse cuando SQLite ya cargó los ajustes; una sola vez.
   void _loadInitialMusicFolder() {
-    // Buscar carpeta estándar ~/Música o ~/Music del sistema (la preferencia guardada se carga vía SQLite)
-    final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
-    if (home != null) {
-      final musicaDir = Directory('$home/Música');
-      final musicDir = Directory('$home/Music');
-      if (musicaDir.existsSync()) {
-        scanFolder(musicaDir.path);
-      } else if (musicDir.existsSync()) {
-        scanFolder(musicDir.path);
-      }
-    }
+    if (_initialFolderResolved || _scanFolder != null) return;
+    _initialFolderResolved = true;
+    final folder = scannedFolder;
+    // Fuera de la fase de build: scanFolder notifica a los listeners.
+    if (folder != null) Future.microtask(() => scanFolder(folder));
   }
 
   void attachDatabaseService(DatabaseService db) {
     _dbService = db;
+    if (db.isInitialized) _loadInitialMusicFolder();
     // Cargar pistas desde SQLite inmediatamente si estan disponibles
     if (_tracks.isEmpty) {
       final cached = _dbService!.getAllTracksRaw();
@@ -126,12 +114,23 @@ class LibraryService extends ChangeNotifier {
         notifyListeners();
       }
     } else {
-      // Sincronizar estado de favoritos
+      // Sincronizar estado de favoritos. Se llama en cada notificación de la
+      // base de datos: solo se notifica si algo cambió realmente (si no, se
+      // reconstruiría toda la UI en cascada).
+      var changed = false;
       for (final t in _tracks) {
-        t.isFavorite = _dbService!.isFavorite(t.path);
-        if (t.isFavorite) _favorites.add(t.path);
+        final fav = _dbService!.isFavorite(t.path);
+        if (t.isFavorite != fav) {
+          t.isFavorite = fav;
+          changed = true;
+        }
+        if (fav) {
+          changed = _favorites.add(t.path) || changed;
+        } else {
+          changed = _favorites.remove(t.path) || changed;
+        }
       }
-      notifyListeners();
+      if (changed) notifyListeners();
     }
   }
 
@@ -235,12 +234,23 @@ class LibraryService extends ChangeNotifier {
 
   /// Escanea una carpeta específica en segundo plano
   Future<void> scanFolder(String folderPath) async {
+    // Carpeta inexistente: no tocar la biblioteca ni el ajuste guardado.
+    if (!Directory(folderPath).existsSync()) {
+      debugPrint('[LibraryService] Carpeta no existe, se omite: $folderPath');
+      return;
+    }
+    // Ya hay un escaneo de esa misma carpeta en curso: no lanzar otro.
+    if (_isScanning && _scanFolder == folderPath) return;
+    // Cada escaneo lleva un número; si empieza otro, el resultado antiguo se descarta.
+    final scanId = ++_scanSeq;
     _isScanning = true;
     _scanFolder = folderPath;
+    _dbService?.setSetting('music_folder', folderPath);
     notifyListeners();
 
     try {
       final newTracks = await compute(_scanFolderIsolate, folderPath);
+      if (scanId != _scanSeq) return; // sustituido por un escaneo más reciente
       _tracks = newTracks;
 
       // Guardar pistas en SQLite de forma persistente
@@ -264,6 +274,7 @@ class LibraryService extends ChangeNotifier {
       debugPrint('[LibraryService] Error escaneando carpeta: $e');
     }
 
+    if (scanId != _scanSeq) return;
     _isScanning = false;
     notifyListeners();
   }
@@ -290,7 +301,9 @@ class LibraryService extends ChangeNotifier {
           throw Exception('Motor nativo no disponible');
         }
         final picB64 = metadata['picture_base64'] as String?;
-        final artworkData = (picB64 != null && picB64.isNotEmpty)
+        final artworkData = (picB64 != null &&
+                picB64.isNotEmpty &&
+                picB64.length <= _maxArtworkBase64Chars)
             ? base64Decode(picB64)
             : null;
 

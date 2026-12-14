@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../core/utils/seek_math.dart';
 
 /// Waveform de audio interactivo estilo UI_titofy_3
 /// Muestra una onda de audio orgánica y reactiva con soporte de búsqueda (seek)
@@ -26,6 +27,9 @@ class _InteractiveAudioWaveformState extends State<InteractiveAudioWaveform>
     with SingleTickerProviderStateMixin {
   late AnimationController _animCtrl;
   double? _hoverPercent;
+
+  /// Fracción 0..1 mientras se arrastra; null si no hay arrastre.
+  double? _dragPercent;
 
   @override
   void initState() {
@@ -58,15 +62,29 @@ class _InteractiveAudioWaveformState extends State<InteractiveAudioWaveform>
   void _handleSeek(double localX, double width) {
     if (width <= 0) return;
     final percent = (localX / width).clamp(0.0, 1.0);
-    final targetMs = (widget.duration.inMilliseconds * percent).round();
-    widget.onSeek(Duration(milliseconds: targetMs));
+    widget.onSeek(positionForFraction(widget.duration, percent));
+  }
+
+  void _dragTo(double localX, double width) {
+    if (width <= 0) return;
+    setState(() => _dragPercent = (localX / width).clamp(0.0, 1.0));
+  }
+
+  /// Un solo seek al soltar (antes se hacía uno por cada evento de arrastre).
+  void _dragEnd() {
+    final percent = _dragPercent;
+    if (percent == null) return;
+    setState(() => _dragPercent = null);
+    widget.onSeek(positionForFraction(widget.duration, percent));
   }
 
   @override
   Widget build(BuildContext context) {
     final totalMs = widget.duration.inMilliseconds;
     final currentMs = widget.position.inMilliseconds;
-    final progress = totalMs > 0 ? (currentMs / totalMs).clamp(0.0, 1.0) : 0.0;
+    final progress =
+        _dragPercent ??
+        (totalMs > 0 ? (currentMs / totalMs).clamp(0.0, 1.0) : 0.0);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -85,8 +103,10 @@ class _InteractiveAudioWaveformState extends State<InteractiveAudioWaveform>
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapDown: (e) => _handleSeek(e.localPosition.dx, width),
-            onHorizontalDragUpdate: (e) =>
-                _handleSeek(e.localPosition.dx, width),
+            onHorizontalDragStart: (e) => _dragTo(e.localPosition.dx, width),
+            onHorizontalDragUpdate: (e) => _dragTo(e.localPosition.dx, width),
+            onHorizontalDragEnd: (_) => _dragEnd(),
+            onHorizontalDragCancel: () => setState(() => _dragPercent = null),
             child: SizedBox(
               height: 48,
               width: width,

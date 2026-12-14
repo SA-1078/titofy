@@ -4,6 +4,7 @@
 //! `titofy-server`: servidor HTTP local (Axum) y subcomandos CLI (`transcribe`, `align`)
 //! sobre `titofy-core` (Vulkan/Metal/CPU, 0 % Python).
 
+mod auth;
 mod http;
 
 use std::fs;
@@ -14,7 +15,6 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use titofy_core::providers::build_http_client;
 use titofy_core::whisper::align::align_lyrics_text;
 use titofy_core::whisper::{
     download_model, is_model_downloaded, TranscriptionConfig, WhisperManager,
@@ -169,7 +169,7 @@ async fn main() -> Result<()> {
 async fn ensure_model_present(model: &str) -> Result<()> {
     if !is_model_downloaded(model) {
         println!("⏳ El modelo '{model}' se descargará automáticamente (FP16 oficial)...");
-        let client = build_http_client(900);
+        let client = titofy_core::whisper::models::build_download_client();
         download_model(&client, model, |p| {
             print!("\rDescargando {model}: {:5.1}%   ", p.percent);
             let _ = std::io::stdout().flush();

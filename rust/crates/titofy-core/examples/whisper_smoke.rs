@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use anyhow::Result;
 use titofy_core::metadata::read_audio_metadata;
-use titofy_core::providers::build_http_client;
 use titofy_core::whisper::{
     download_model, is_model_downloaded, models_dir, TranscriptionConfig, WhisperManager,
 };
@@ -51,7 +50,7 @@ async fn main() -> Result<()> {
     let model_id = &args[1];
     if !is_model_downloaded(model_id) {
         println!("\nDescargando modelo FP16 oficial '{model_id}' desde Hugging Face...");
-        let client = build_http_client(600);
+        let client = titofy_core::whisper::models::build_download_client();
         let t_dl = Instant::now();
         let (path, sha) = download_model(&client, model_id, |p| {
             let mb = p.downloaded_bytes / (1024 * 1024);

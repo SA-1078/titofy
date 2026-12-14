@@ -36,6 +36,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
   ui.FragmentShader? _neonShader;
   Duration _lastTick = Duration.zero;
   String? _analysisTrackPath;
+  int _analysisSession = -1;
   final bool _showFloatingLyrics = true;
 
   @override
@@ -52,7 +53,8 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
       if (savedStyle != null) {
         for (final s in RhythmVisualizerStyle.values) {
           if (s.name == savedStyle) {
-            _rhythmController.setStyle(s);
+            // setState: sin él el estilo guardado no se ve hasta interactuar.
+            setState(() => _rhythmController.setStyle(s));
             break;
           }
         }
@@ -66,8 +68,13 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
         final c = context.colors;
         final playing = widget.player.isPlaying;
         final trackPath = widget.player.currentTrack?.path;
-        if (trackPath != null && trackPath != _analysisTrackPath) {
+        // También al repetir/re-pulsar la misma pista: playTrack limpia el
+        // perfil y cambia `playSession`.
+        if (trackPath != null &&
+            (trackPath != _analysisTrackPath ||
+                widget.player.playSession != _analysisSession)) {
           _analysisTrackPath = trackPath;
+          _analysisSession = widget.player.playSession;
           widget.player.prepareAudioBeatProfile();
         }
         if (playing || !_rhythmController.isIdleSettled) {
@@ -205,6 +212,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
           top: 18,
           left: 28,
           child: Container(
+            constraints: const BoxConstraints(maxWidth: 560),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(
               color: c.surface.withValues(alpha: 0.90),
@@ -216,7 +224,8 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
               children: [
                 Icon(Icons.bolt_rounded, size: 16, color: c.primary),
                 const SizedBox(width: 8),
-                Text(
+                Flexible(
+                  child: Text(
                   player.currentTrack != null
                       ? '${player.currentTitle} · ${player.currentArtist}'
                       : 'Modo Ritmo Activo',
@@ -225,6 +234,9 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
                     fontWeight: FontWeight.bold,
                     color: c.textPrimary,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 ),
                 if (player.currentTrack != null) ...[
                   const SizedBox(width: 8),

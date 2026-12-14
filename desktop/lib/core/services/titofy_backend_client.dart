@@ -32,6 +32,10 @@ abstract class TitofyBackendClient {
   /// Extrae metadatos de una playlist o vídeo de YouTube / YouTube Music.
   Future<Map<String, dynamic>?> extractYouTubePlaylist(String url);
 
+  /// Busca canciones en YouTube por texto libre (solo metadatos, no descarga).
+  /// Devuelve las pistas (`id`, `title`, `artist`, `duration_ms`, `thumbnail`, `url`).
+  Future<List<Map<String, dynamic>>> searchYouTube(String query, {int limit = 8});
+
   /// Obtiene la URL directa de streaming de audio para una pista de YouTube.
   Future<String?> getYouTubeStreamUrl(String videoId);
 

@@ -14,6 +14,7 @@
 const http = require("http");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const { createLogger } = require("./logger");
 
 const log = createLogger("api-client");
@@ -41,10 +42,26 @@ process.on("SIGINT", _killSpawnedBackend);
 process.on("SIGTERM", _killSpawnedBackend);
 
 
+/**
+ * Token de acceso de titofy-server (cabecera X-Titofy-Token).
+ * Orden: variable TITOFY_SERVER_TOKEN → archivo ~/.titofy/server.token.
+ */
+function readServerToken() {
+  const env = (process.env.TITOFY_SERVER_TOKEN || "").trim();
+  if (env) return env;
+  try {
+    const file = path.join(os.homedir(), ".titofy", "server.token");
+    if (fs.existsSync(file)) return fs.readFileSync(file, "utf-8").trim() || null;
+  } catch {}
+  return null;
+}
+
 class LyricSyncAPI {
   constructor(host = "127.0.0.1", port = 8642) {
     this.host = host;
     this.port = port;
+    // Token propio si este proceso lanza el servidor (se pasa por entorno).
+    this._spawnToken = null;
 
     // Leer config si existe
     try {
@@ -73,6 +90,8 @@ class LyricSyncAPI {
         headers: { "Content-Type": "application/json" },
         timeout: timeoutMs,
       };
+      const token = this._spawnToken || readServerToken();
+      if (token) options.headers["X-Titofy-Token"] = token;
 
       const req = http.request(options, (res) => {
         let data = "";
@@ -127,11 +146,13 @@ class LyricSyncAPI {
 
       const lrcDir = path.join(__dirname, "..", "lrc");
       const { spawn } = require("child_process");
+      // Token aleatorio para este servidor lanzado por la CLI.
+      this._spawnToken = require("crypto").randomBytes(16).toString("hex");
       const proc = spawn(serverBin, ["serve", "--host", this.host, "--port", String(this.port), "--lrc-dir", lrcDir], {
         detached: process.platform !== "win32",
         stdio: "ignore",
         cwd: path.join(__dirname, ".."),
-        env: SYSTEM_ENV,
+        env: { ...SYSTEM_ENV, TITOFY_SERVER_TOKEN: this._spawnToken },
       });
 
       _spawnedBackendProcess = proc;

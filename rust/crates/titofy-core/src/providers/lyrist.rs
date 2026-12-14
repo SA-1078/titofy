@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::models::{LyricData, LyricLine, LyricSource};
 use crate::normalizer::{
     clean_query, generate_search_variations, is_artist_compatible, is_lyrics_script_compatible,
+    is_title_compatible,
 };
 
 const BASE_URL: &str = "https://lyrist.vercel.app/api";
@@ -66,7 +67,7 @@ async fn fetch_url(client: &Client, url: &str) -> Option<LyristResponse> {
     Some(data)
 }
 
-fn parse_response(
+pub(crate) fn parse_response(
     data: LyristResponse,
     fallback_title: &str,
     fallback_artist: &str,
@@ -79,6 +80,13 @@ fn parse_response(
 
     if !is_lyrics_script_compatible(&format!("{fallback_artist} {fallback_title}"), &lyrics_text) {
         return None;
+    }
+
+    // Lyrist puede devolver otra canción del mismo artista: se valida el título.
+    if let Some(resp_title) = data.title.as_deref() {
+        if !is_title_compatible(fallback_title, resp_title) {
+            return None;
+        }
     }
 
     let resp_artist = data.artist.unwrap_or_default();
@@ -122,3 +130,6 @@ fn parse_response(
         metadata: Default::default(),
     })
 }
+
+#[cfg(test)]
+mod tests;

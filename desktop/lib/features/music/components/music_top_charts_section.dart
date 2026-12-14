@@ -105,7 +105,7 @@ class MusicTopChartsSection extends StatelessWidget {
                   splashRadius: 16,
                   onPressed: library.isScanning
                       ? null
-                      : () => library.scanFolder(library.scannedFolder ?? '/home/santiago007/Música'),
+                      : () => library.scanFolder(library.effectiveMusicFolder),
                 ),
               ],
             ),

@@ -2,14 +2,14 @@
 // Licensed under GNU General Public License v3.0 or later.
 
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
+import 'api/api_http_remote.dart';
+import 'api/model_wait.dart';
+import 'api/native_cache_dirs.dart';
+import 'server_token_client.dart';
 import 'titofy_backend_client.dart';
 import 'titofy_native_bridge.dart';
 
@@ -21,7 +21,8 @@ import 'titofy_native_bridge.dart';
 class ApiService extends ChangeNotifier implements TitofyBackendClient {
   static const String defaultUrl = 'http://127.0.0.1:8642';
   String _baseUrl = defaultUrl;
-  final http.Client _client = http.Client();
+  final http.Client _client = ServerTokenClient();
+  late final ApiHttpRemote _http = ApiHttpRemote(_client, () => _baseUrl);
   TitofyNativeBridge? _native;
 
   bool _isOnline = false;
@@ -58,31 +59,11 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
 
   Future<void> _configureNativeCacheDirs() async {
     if (_native == null) return;
-    final dirs = <String>[];
-    try {
-      final support = await getApplicationSupportDirectory();
-      final appLrc = p.join(support.path, 'lrc');
-      Directory(appLrc).createSync(recursive: true);
-      dirs.add(appLrc);
-    } catch (_) {}
-
-    final sysLrc = p.join(Directory.systemTemp.path, 'titofy', 'lrc');
-    try {
-      Directory(sysLrc).createSync(recursive: true);
-      dirs.add(sysLrc);
-    } catch (_) {}
-
-    for (final rel in ['cli/lrc', '../cli/lrc']) {
-      final d = Directory(rel);
-      if (d.existsSync()) {
-        dirs.add(d.absolute.path);
-      }
-    }
-
+    final dirs = await collectNativeCacheDirs();
     try {
       _native!.initSync(dirs);
     } catch (e) {
-      debugPrint('[ApiService] Aviso inicializando directorios nativos: $e');
+      debugPrint('[ApiService] titofy_init falló; se usa la caché por defecto del motor: $e');
     }
   }
 
@@ -91,12 +72,17 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
     checkHealth();
   }
 
+  void _setError(String message) {
+    _lastErrorMessage = message;
+    notifyListeners();
+  }
+
   // ── /health ───────────────────────────────────────────────────────────────
   @override
   Future<Map<String, dynamic>?> checkHealth() async {
     if (_native != null) {
       try {
-        final data = _native!.healthSync();
+        final data = await TitofyNativeBridge.healthAsync(); // fuera del hilo de UI
         _isOnline = data['status'] == 'ok';
         _lastHealth = data;
         _lastErrorMessage = null;
@@ -111,11 +97,8 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
     }
 
     try {
-      final res = await _client
-          .get(Uri.parse('$_baseUrl/health'))
-          .timeout(const Duration(milliseconds: 2500));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      final data = await _http.health();
+      if (data != null) {
         _isOnline = data['status'] == 'ok';
         _lastHealth = data;
         notifyListeners();
@@ -179,19 +162,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
         rethrow;
       }
     }
-
-    final res = await _client
-        .post(
-          Uri.parse('$_baseUrl/lyrics/resolve'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(minutes: 5));
-
-    if (res.statusCode == 200) {
-      return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    }
-    throw Exception(_extractHttpError(res, 'Error resolviendo letras'));
+    return _http.resolveLyrics(payload);
   }
 
   // ── /youtube/playlist ─────────────────────────────────────────────────────
@@ -200,18 +171,20 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
     if (_native != null) {
       return TitofyNativeBridge.youtubePlaylistAsync(url.trim());
     }
-    final res = await _client
-        .post(
-          Uri.parse('$_baseUrl/youtube/playlist'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'url': url.trim()}),
-        )
-        .timeout(const Duration(seconds: 40));
+    return _http.extractYouTubePlaylist(url);
+  }
 
-    if (res.statusCode == 200) {
-      return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    }
-    throw Exception(_extractHttpError(res, 'Error al procesar el enlace de YouTube'));
+  // ── /youtube/search ───────────────────────────────────────────────────────
+  @override
+  Future<List<Map<String, dynamic>>> searchYouTube(String query, {int limit = 8}) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    final data = _native != null
+        ? await TitofyNativeBridge.youtubeSearchAsync(q, limit)
+        : await _http.searchYouTube(q, limit);
+    final raw = data?['tracks'];
+    if (raw is! List) return const [];
+    return raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
   // ── /youtube/stream ───────────────────────────────────────────────────────
@@ -222,19 +195,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
       final data = await TitofyNativeBridge.youtubeStreamAsync(cleanId);
       return data['stream_url'] as String?;
     }
-    final res = await _client
-        .post(
-          Uri.parse('$_baseUrl/youtube/stream'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'video_id': cleanId}),
-        )
-        .timeout(const Duration(seconds: 25));
-
-    if (res.statusCode == 200) {
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      return data['stream_url'] as String?;
-    }
-    throw Exception(_extractHttpError(res, 'Error al obtener flujo de audio'));
+    return _http.getYouTubeStreamUrl(cleanId);
   }
 
   // ── /youtube/download ─────────────────────────────────────────────────────
@@ -255,18 +216,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
     if (_native != null) {
       return TitofyNativeBridge.youtubeDownloadAsync(payload);
     }
-    final res = await _client
-        .post(
-          Uri.parse('$_baseUrl/youtube/download'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(minutes: 5));
-
-    if (res.statusCode == 200) {
-      return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    }
-    throw Exception(_extractHttpError(res, 'Error al descargar audio'));
+    return _http.downloadYouTubeTrack(payload);
   }
 
   // ── /transcribe ───────────────────────────────────────────────────────────
@@ -290,28 +240,11 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
         final data = _native!.startTranscribeSync(payload);
         return data['task_id'] as String?;
       } catch (e) {
-        _lastErrorMessage = e.toString();
-        notifyListeners();
+        _setError(e.toString());
         return null;
       }
     }
-
-    try {
-      final res = await _client
-          .post(
-            Uri.parse('$_baseUrl/transcribe'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(res.bodyBytes));
-        return data['task_id'] as String?;
-      }
-    } catch (e) {
-      debugPrint('[ApiService] Error en transcribe: $e');
-    }
-    return null;
+    return _http.startTask('/transcribe', payload, 'transcribe');
   }
 
   // ── /align ────────────────────────────────────────────────────────────────
@@ -335,28 +268,11 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
         final data = _native!.startAlignSync(payload);
         return data['task_id'] as String?;
       } catch (e) {
-        _lastErrorMessage = e.toString();
-        notifyListeners();
+        _setError(e.toString());
         return null;
       }
     }
-
-    try {
-      final res = await _client
-          .post(
-            Uri.parse('$_baseUrl/align'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(res.bodyBytes));
-        return data['task_id'] as String?;
-      }
-    } catch (e) {
-      debugPrint('[ApiService] Error en align: $e');
-    }
-    return null;
+    return _http.startTask('/align', payload, 'align');
   }
 
   // ── /status/{id} ──────────────────────────────────────────────────────────
@@ -369,15 +285,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
         return null;
       }
     }
-    try {
-      final res = await _client
-          .get(Uri.parse('$_baseUrl/status/$taskId'))
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode == 200) {
-        return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-    return null;
+    return _http.status(taskId);
   }
 
   // ── /postprocess ──────────────────────────────────────────────────────────
@@ -399,19 +307,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
         return null;
       }
     }
-    try {
-      final res = await _client
-          .post(
-            Uri.parse('$_baseUrl/postprocess'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-    return null;
+    return _http.postprocess(payload);
   }
 
   // ── /models ───────────────────────────────────────────────────────────────
@@ -427,19 +323,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
       } catch (_) {}
       return [];
     }
-    try {
-      final res = await _client
-          .get(Uri.parse('$_baseUrl/models'))
-          .timeout(const Duration(seconds: 4));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(res.bodyBytes));
-        final list = data['models'] as List<dynamic>?;
-        if (list != null) {
-          return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-        }
-      }
-    } catch (_) {}
-    return [];
+    return _http.getModels();
   }
 
   // ── /models/preload ───────────────────────────────────────────────────────
@@ -452,72 +336,25 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
           await checkHealth();
           return true;
         }
-        for (int i = 0; i < 600; i++) {
-          await Future.delayed(const Duration(milliseconds: 750));
-          final st = _native!.modelStatusSync(model);
-          if (st['status'] == 'ready') {
-            await checkHealth();
-            return true;
-          }
-          if (st['status'] == 'error') {
-            _lastErrorMessage = st['error']?.toString() ?? 'Error al descargar el modelo';
-            notifyListeners();
-            return false;
-          }
-        }
-        return false;
-      } catch (e) {
-        _lastErrorMessage = e.toString();
-        notifyListeners();
-        return false;
-      }
-    }
-
-    try {
-      final res = await _client
-          .post(
-            Uri.parse('$_baseUrl/models/preload'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'model': model}),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) return false;
-      final body = jsonDecode(utf8.decode(res.bodyBytes));
-      if (body['status'] == 'ready') return true;
-
-      for (int i = 0; i < 300; i++) {
-        await Future.delayed(const Duration(seconds: 3));
-        try {
-          final statusRes = await _client
-              .get(Uri.parse('$_baseUrl/models/status/$model'))
-              .timeout(const Duration(seconds: 5));
-          if (statusRes.statusCode == 200) {
-            final st = jsonDecode(utf8.decode(statusRes.bodyBytes));
-            if (st['status'] == 'ready') return true;
-            if (st['status'] == 'error') {
-              _lastErrorMessage = st['error']?.toString() ?? 'Error al descargar el modelo';
-              notifyListeners();
-              return false;
+        // Sin tope total: espera mientras la descarga avance (modelos grandes, redes lentas).
+        final ready = await waitForModelReady(
+          fetchStatus: () async {
+            try {
+              return _native!.modelStatusSync(model);
+            } catch (_) {
+              return null;
             }
-          }
-        } catch (_) {}
+          },
+          onError: _setError,
+        );
+        if (ready) await checkHealth();
+        return ready;
+      } catch (e) {
+        _setError(e.toString());
+        return false;
       }
-      return false;
-    } catch (e) {
-      _lastErrorMessage = e.toString();
-      notifyListeners();
-      return false;
     }
-  }
-
-  String _extractHttpError(http.Response res, String fallback) {
-    try {
-      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-      if (decoded is Map && decoded['detail'] != null) {
-        return decoded['detail'].toString();
-      }
-    } catch (_) {}
-    return '$fallback (${res.statusCode})';
+    return _http.preloadModel(model, _setError);
   }
 
   @override

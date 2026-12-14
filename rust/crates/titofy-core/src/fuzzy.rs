@@ -33,16 +33,28 @@ pub fn partial_ratio(a: &str, b: &str) -> f64 {
         return fuzz::ratio(shorter.iter().copied(), longer.iter().copied()) * 100.0;
     }
 
+    let score_of = |window: &[char]| {
+        fuzz::ratio(shorter.iter().copied(), window.iter().copied()) * 100.0
+    };
     let mut best = 0.0_f64;
-    for start in 0..=(longer.len() - win) {
-        let score =
-            fuzz::ratio(shorter.iter().copied(), longer[start..start + win].iter().copied())
-                * 100.0;
+    let mut consider = |score: f64| -> bool {
         if score > best {
             best = score;
-            if best >= 99.9 {
-                break;
-            }
+        }
+        best >= 99.9
+    };
+
+    // Ventanas completas deslizantes.
+    for start in 0..=(longer.len() - win) {
+        if consider(score_of(&longer[start..start + win])) {
+            return best;
+        }
+    }
+    // Ventanas parciales en los bordes (como `rapidfuzz`): el inicio y el final de la
+    // cadena larga pueden alinear mejor con un recorte más corto que la cadena corta.
+    for len in 1..win {
+        if consider(score_of(&longer[..len])) || consider(score_of(&longer[longer.len() - len..])) {
+            return best;
         }
     }
     best
@@ -99,14 +111,4 @@ pub fn token_set_ratio(a: &str, b: &str) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fuzzy_metrics_match_expected_ranges() {
-        assert!((ratio("silvestre dangond", "silvestre dangond") - 100.0).abs() < 0.01);
-        assert!(partial_ratio("dangond", "silvestre dangond y nicky jam") > 99.0);
-        assert!(token_sort_ratio("jam nicky", "nicky jam") > 99.0);
-        assert!(token_set_ratio("silvestre dangond", "silvestre dangond nicky jam") > 99.0);
-    }
-}
+mod tests;

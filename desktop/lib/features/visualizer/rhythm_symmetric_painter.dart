@@ -278,14 +278,20 @@ class RhythmSymmetricPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant RhythmSymmetricPainter oldDelegate) {
-    if (controller != null &&
-        identical(controller, oldDelegate.controller) &&
-        identical(shader, oldDelegate.shader) &&
-        oldDelegate.primaryColor == primaryColor &&
-        oldDelegate.isDark == isDark) {
+    // Un cambio de color, tema o shader debe repintar siempre, incluso en
+    // pausa (con el controlador quieto y sin notificaciones).
+    if (oldDelegate.primaryColor != primaryColor ||
+        oldDelegate.isDark != isDark ||
+        !identical(shader, oldDelegate.shader)) {
+      return true;
+    }
+    // Con el mismo controlador, los datos se repintan vía `repaint`.
+    if (controller != null && identical(controller, oldDelegate.controller)) {
       return false;
     }
-    return !identical(shader, oldDelegate.shader) ||
+    return oldDelegate.snarePulse != snarePulse ||
+        oldDelegate.hatPulse != hatPulse ||
+        oldDelegate.time != time ||
         oldDelegate.bars != bars ||
         oldDelegate.peaks != peaks ||
         oldDelegate.bassPulse != bassPulse ||
