@@ -1,0 +1,12 @@
+# Titofy — dependencias MÍNIMAS del motor de IA en Python (transcripción y alineación).
+# Las instala `INSTALADORES/linux/instalar_linux.sh` en `backend/.venv`; a mano:
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements-ai.txt
+# (requirements.txt es el conjunto legacy completo de la 2.4.1: incluye torch, ~3 GB.)
+faster-whisper
+av>=15,<19  # faster-whisper 1.2 usa metadata_errors; av 19 lo quitó
+rapidfuzz
+PyYAML
+fastapi
+pydantic
+uvicorn[standard]
+yt-dlp

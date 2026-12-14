@@ -4,6 +4,7 @@
 //! Forced Alignment y calibración acústica de intros/videoclips.
 //! Port directo de `backend/whisper_engine/align.py` y `backend/lyrics/alignment.py`.
 mod calibrate;
+mod dp;
 mod forced;
 mod mapping;
 mod tokens;

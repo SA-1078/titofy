@@ -40,10 +40,33 @@ mkdir -p "$PIXMAPS_DIR"
 
 echo "📂 4. Instalando bundle nativo autocontenido (Flutter + libtitofy_ffi.so, sin Python)..."
 rm -rf "$INSTALL_DIR/bundle"
-rm -rf "$INSTALL_DIR/backend"
 mkdir -p "$INSTALL_DIR/bundle"
 cp -r "$BUNDLE_SRC/"* "$INSTALL_DIR/bundle/"
 chmod +x "$INSTALL_DIR/bundle/desktop"
+
+echo "🐍 4b. Instalando motor de IA en Python (backend + entorno virtual)..."
+# La app lo busca en ../backend junto al bundle. Sin Python se usa solo el motor Rust (base).
+mkdir -p "$INSTALL_DIR/backend"
+(cd "$REPO_DIR/backend" && tar --exclude=.venv --exclude=__pycache__ --exclude=logs --exclude=lrc -cf - .) \
+  | (cd "$INSTALL_DIR/backend" && tar -xf -)
+if command -v python3 >/dev/null 2>&1 && python3 -c "import venv, ensurepip" 2>/dev/null; then
+  if [ ! -x "$INSTALL_DIR/backend/.venv/bin/python" ]; then
+    python3 -m venv "$INSTALL_DIR/backend/.venv" || echo "⚠️  No se pudo crear el entorno virtual (instala 'python3-venv')."
+  fi
+  if [ -x "$INSTALL_DIR/backend/.venv/bin/python" ]; then
+    "$INSTALL_DIR/backend/.venv/bin/pip" install -q -r "$INSTALL_DIR/backend/requirements-ai.txt" \
+      && echo "   ✔ Motor de IA Python listo." \
+      || echo "⚠️  Falló la instalación de dependencias Python; Titofy usará el motor Rust."
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      echo "   GPU NVIDIA detectada: instalando librerías CUDA (~1.5 GB)..."
+      "$INSTALL_DIR/backend/.venv/bin/pip" install -q -r "$INSTALL_DIR/backend/requirements-cuda.txt" \
+        || echo "⚠️  No se pudieron instalar las librerías CUDA; la IA correrá en CPU."
+    fi
+  fi
+else
+  echo "⚠️  python3 con 'venv' no encontrado (Debian/Ubuntu: sudo apt install python3 python3-venv)."
+  echo "    Titofy funcionará igual con el motor Rust; instala Python y repite para mejor calidad de IA."
+fi
 
 echo "🎨 5. Instalando ícono oficial de la aplicación..."
 ICON_SRC="$REPO_DIR/desktop/assets/images/logo.png"

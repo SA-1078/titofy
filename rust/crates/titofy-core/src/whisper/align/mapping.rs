@@ -57,66 +57,12 @@ pub fn map_words_to_original_lines(
 
     let clean_words: Vec<String> = words.iter().map(|w| clean_token(&w.word)).collect();
     let word_starts: Vec<f64> = words.iter().map(|w| w.start).collect();
-    let total_words = words.len();
 
-    let mut line_timestamps: Vec<Option<f64>> = vec![None; valid_lines.len()];
-    let mut w_cursor = 0usize;
-
-    // 1. Emparejamiento secuencial con ventana deslizante hacia adelante (`SEARCH_WINDOW_WORDS`)
-    for (line_idx, tokens) in line_token_list.iter().enumerate() {
-        let t_len = tokens.len();
-        if t_len == 0 {
-            continue;
-        }
-
-        let mut best_start: Option<f64> = None;
-        let mut best_end_idx: usize = 0;
-        let mut best_score = 0.0_f64;
-
-        let search_window_end = total_words.min(w_cursor + SEARCH_WINDOW_WORDS);
-        let loop_end = (w_cursor + 1).max(search_window_end.saturating_sub(t_len) + 1);
-        let min_score = if t_len >= LONG_LINE_TOKENS {
-            MIN_SCORE_LONG_LINE
-        } else {
-            MIN_SCORE_SHORT_LINE
-        };
-
-        for s_idx in w_cursor..loop_end.min(total_words) {
-            let mut matches = 0usize;
-            for (offset, token) in tokens.iter().enumerate() {
-                let check_idx = s_idx + offset;
-                if check_idx < total_words {
-                    let w_tok = &clean_words[check_idx];
-                    // Una palabra vacía (p. ej. `♪` o puntuación) o de 1-2 letras
-                    // no puede coincidir "por contener": `contains("")` es siempre
-                    // verdadero y daría anclas falsas con puntaje inflado.
-                    if w_tok == token
-                        || (token.chars().count() >= 4
-                            && w_tok.chars().count() >= 3
-                            && (w_tok.contains(token.as_str())
-                                || token.contains(w_tok.as_str())))
-                    {
-                        matches += 1;
-                    }
-                }
-            }
-
-            let score = matches as f64 / t_len as f64;
-            if score >= min_score && score > best_score {
-                best_score = score;
-                best_start = Some(word_starts[s_idx]);
-                best_end_idx = (s_idx + t_len).min(total_words - 1);
-                if score >= EARLY_ACCEPT_SCORE {
-                    break;
-                }
-            }
-        }
-
-        if let Some(start_ts) = best_start {
-            line_timestamps[line_idx] = Some(start_ts);
-            w_cursor = w_cursor.max(best_end_idx);
-        }
-    }
+    // 1. Anclas por alineación global monótona (robusta a estribillos y versos cortos
+    //    repetidos); si la matriz es demasiado grande, emparejamiento voraz por ventana.
+    let line_timestamps: Vec<Option<f64>> =
+        super::dp::anchor_lines(&line_token_list, &clean_words, &word_starts)
+            .unwrap_or_else(|| greedy_anchors(&line_token_list, &clean_words, &word_starts));
 
     // 2. Interpolación entre anclas acústicas
     let anchors: Vec<(usize, f64)> = line_timestamps
@@ -212,4 +158,72 @@ pub fn map_words_to_original_lines(
     }
 
     mapped_lrc
+}
+
+/// Emparejamiento voraz por ventana deslizante (respaldo para audios enormes).
+fn greedy_anchors(
+    line_token_list: &[Vec<String>],
+    clean_words: &[String],
+    word_starts: &[f64],
+) -> Vec<Option<f64>> {
+    let total_words = clean_words.len();
+    let mut line_timestamps: Vec<Option<f64>> = vec![None; line_token_list.len()];
+    let mut w_cursor = 0usize;
+
+    for (line_idx, tokens) in line_token_list.iter().enumerate() {
+        let t_len = tokens.len();
+        if t_len == 0 {
+            continue;
+        }
+
+        let mut best_start: Option<f64> = None;
+        let mut best_end_idx: usize = 0;
+        let mut best_score = 0.0_f64;
+
+        let search_window_end = total_words.min(w_cursor + SEARCH_WINDOW_WORDS);
+        let loop_end = (w_cursor + 1).max(search_window_end.saturating_sub(t_len) + 1);
+        let min_score = if t_len >= LONG_LINE_TOKENS {
+            MIN_SCORE_LONG_LINE
+        } else {
+            MIN_SCORE_SHORT_LINE
+        };
+
+        for s_idx in w_cursor..loop_end.min(total_words) {
+            let mut matches = 0usize;
+            for (offset, token) in tokens.iter().enumerate() {
+                let check_idx = s_idx + offset;
+                if check_idx < total_words {
+                    let w_tok = &clean_words[check_idx];
+                    // Una palabra vacía (p. ej. `♪` o puntuación) o de 1-2 letras
+                    // no puede coincidir "por contener": `contains("")` es siempre
+                    // verdadero y daría anclas falsas con puntaje inflado.
+                    if w_tok == token
+                        || (token.chars().count() >= 4
+                            && w_tok.chars().count() >= 3
+                            && (w_tok.contains(token.as_str())
+                                || token.contains(w_tok.as_str())))
+                    {
+                        matches += 1;
+                    }
+                }
+            }
+
+            let score = matches as f64 / t_len as f64;
+            if score >= min_score && score > best_score {
+                best_score = score;
+                best_start = Some(word_starts[s_idx]);
+                best_end_idx = (s_idx + t_len).min(total_words - 1);
+                if score >= EARLY_ACCEPT_SCORE {
+                    break;
+                }
+            }
+        }
+
+        if let Some(start_ts) = best_start {
+            line_timestamps[line_idx] = Some(start_ts);
+            w_cursor = w_cursor.max(best_end_idx);
+        }
+    }
+
+    line_timestamps
 }
