@@ -6,6 +6,14 @@ echo ==========================================================
 echo          COMPILANDO TITOFY PARA WINDOWS (RELEASE)
 echo ==========================================================
 
+cd /d "%~dp0..\..\rust"
+call cargo build --release -p titofy-ffi --features vulkan
+if %ERRORLEVEL% NEQ 0 (
+    echo Error al compilar motor nativo Rust titofy-ffi.
+    pause
+    exit /b %ERRORLEVEL%
+)
+
 cd /d "%~dp0..\..\desktop"
 call flutter build windows --release
 if %ERRORLEVEL% NEQ 0 (

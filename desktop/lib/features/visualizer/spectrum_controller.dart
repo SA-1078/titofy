@@ -2,11 +2,10 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 enum VisualizerMode {
-  spectrumOnly, // Modo 1: Espectro Neón Desktop Premium (Pantalla Completa 100%)
-  hybrid,       // Modo 2: Espectro Neón con Letra Flotante Activa
-  lyricsOnly,   // Modo 3: Karaoke Moderno
-  cliSpectrum,  // Modo 4: Espectro Terminal ASCII
-  cliClassic,   // Modo 5: Letras Consola
+  spectrumOnly, // Modo 1: Espectro Neón Desktop Premium (Notas / Frecuencias)
+  rhythm,       // Modo 2: Modo Ritmo (Barras Simétricas & Onda Radial 360°)
+  hybrid,       // Modo 3: Espectro Neón con Letra Flotante Activa
+  lyricsOnly,   // Modo 4: Karaoke Moderno
 }
 
 enum VisualizerTheme {
@@ -26,6 +25,7 @@ class SpectrumController extends ChangeNotifier {
   final List<double> _currentHeights = List.filled(numBars, 0.05);
   final List<double> _targetHeights = List.filled(numBars, 0.05);
   final List<double> _peaks = List.filled(numBars, 0.05);
+  final List<double> _diffusedHeights = List.filled(numBars, 0.05);
 
   double _beatEnergy = 0.0;
   double _bassPulse = 0.0;
@@ -40,6 +40,16 @@ class SpectrumController extends ChangeNotifier {
   List<double> get peaks => _peaks;
   double get beatEnergy => _beatEnergy;
   double get bassPulse => _bassPulse;
+
+  /// true cuando todas las barras, picos y pulsos ya cayeron a reposo:
+  /// en pausa ya no hay nada que animar y se puede dejar de actualizar.
+  bool get isSettled {
+    if (_bassPulse > 0.0 || _beatEnergy > 0.0) return false;
+    for (int i = 0; i < numBars; i++) {
+      if (_currentHeights[i] > 0.025 || _peaks[i] > 0.03) return false;
+    }
+    return true;
+  }
 
   void setMode(VisualizerMode mode) {
     _mode = mode;
@@ -56,6 +66,9 @@ class SpectrumController extends ChangeNotifier {
     final double clampedDt = math.min(dt, 0.033);
 
     if (!isPlaying) {
+      // Ya en reposo: nada que animar ni que notificar (evita repintar 60 fps
+      // un espectro quieto mientras la reproducción está en pausa).
+      if (isSettled) return;
       // Caída rápida hacia el reposo en pausa
       final double decayFactor = 1.0 - math.exp(-6.0 * clampedDt);
       for (int i = 0; i < numBars; i++) {
@@ -166,7 +179,10 @@ class SpectrumController extends ChangeNotifier {
     }
 
     // ── 4. DIFUSIÓN LATERAL MODERADA (CONSERVA PICOS RÍTMICOS NÍTIDOS) ──────
-    final List<double> diffused = List<double>.from(_targetHeights);
+    // Reutilizar el buffer evita una asignación de 79 doubles en cada frame.
+    final diffused = _diffusedHeights;
+    diffused[0] = _targetHeights[0];
+    diffused[numBars - 1] = _targetHeights[numBars - 1];
     for (int i = 1; i < numBars - 1; i++) {
       diffused[i] = _targetHeights[i] * 0.60 +
           (_targetHeights[i - 1] + _targetHeights[i + 1]) * 0.20;

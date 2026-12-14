@@ -1,0 +1,50 @@
+# Titofy — Copyright (C) 2026 Titofy
+# Licensed under GNU General Public License v3.0 or later.
+#
+# Cargo Workspace del motor nativo de Titofy (v3.0).
+# Reemplaza progresivamente al backend Python (backend/).
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/titofy-core",
+    "crates/titofy-ffi",
+    "crates/titofy-server",
+]
+
+[workspace.package]
+version = "3.0.0-alpha.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Santiago Colimba"]
+repository = "https://github.com/SA-1078/titofy"
+
+[workspace.dependencies]
+titofy-core = { path = "crates/titofy-core" }
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "fs", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+regex = "1"
+unicode-normalization = "0.1"
+rapidfuzz = "0.5"
+lofty = "0.22"
+urlencoding = "2"
+html-escape = "0.2"
+symphonia = { version = "0.5", features = ["all"] }
+rubato = "0.16"
+rustfft = "6"
+directories = "6"
+sha2 = "0.10"
+base64 = "0.22"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

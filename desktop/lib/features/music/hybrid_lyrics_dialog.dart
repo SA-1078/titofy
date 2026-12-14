@@ -41,28 +41,34 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
     });
   }
 
+  /// setState seguro: el diálogo puede cerrarse durante las esperas largas
+  /// (motor nativo, proveedores, Whisper).
+  void _safeSetState(VoidCallback fn) {
+    if (mounted) setState(fn);
+  }
+
   Future<void> _runHybridResolution() async {
     final api = context.read<ApiService>();
     final lyricsService = context.read<LyricsService>();
     final playerPosition = context.read<PlayerService>().position;
 
-    setState(() {
-      _step = 'Paso 1/3: Verificando conexión con el motor de IA...';
-      _detail = 'Comprobando FastAPI en localhost:8642';
+    _safeSetState(() {
+      _step = 'Paso 1/3: Verificando motor nativo de IA...';
+      _detail = 'Comprobando motor Rust (Whisper Vulkan/Metal)';
       _progress = 0.2;
     });
 
     final isRunning = await api.ensureServerRunning();
     if (!isRunning) {
-      setState(() {
+      _safeSetState(() {
         _hasError = true;
-        _step = 'No se pudo conectar al microservicio FastAPI';
-        _detail = 'Asegúrate de que Python y las dependencias de backend/.venv estén listas.';
+        _step = 'Motor nativo de IA no disponible';
+        _detail = 'Verifica que la librería nativa titofy_ffi esté compilada y presente.';
       });
       return;
     }
 
-    setState(() {
+    _safeSetState(() {
       _step = 'Paso 2/3: Consultando proveedores remotos y alineando con audio...';
       _detail = 'Buscando: ${widget.track.artist} - ${widget.track.title}';
       _progress = 0.5;
@@ -97,7 +103,7 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
           _source = prov.isNotEmpty ? prov : (res['source'] ?? 'Motor Híbrido Titofy');
         }
 
-        setState(() {
+        _safeSetState(() {
           _progress = 1.0;
           _isDone = true;
           _step = 'Sincronización completada con éxito';
@@ -106,11 +112,15 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
 
         // Aplicar exactamente la respuesta alineada. No recargar desde disco:
         // allí puede existir el LRC online antiguo y pisar la calibración.
-        lyricsService.applyResolvedResponse(res);
-        lyricsService.updatePosition(playerPosition);
+        // Solo si esta pista sigue siendo la cargada: si el usuario cambió de
+        // canción durante el proceso, no se debe pisar la letra de la nueva.
+        if (lyricsService.loadedAudioPath == widget.track.path) {
+          lyricsService.applyResolvedResponse(res);
+          lyricsService.updatePosition(playerPosition);
+        }
       } else {
         // Fallback a Whisper puro local si no hubo letras online
-        setState(() {
+        _safeSetState(() {
           _step = 'Paso 3/3: Sin coincidencias online. Ejecutando Whisper IA local...';
           _detail = 'Transcribiendo audio offline con aceleración de GPU/CPU...';
           _progress = 0.75;
@@ -118,7 +128,7 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
 
         final success = await lyricsService.regenerateWithAI(widget.track.path);
         if (success) {
-          setState(() {
+          _safeSetState(() {
             _progress = 1.0;
             _isDone = true;
             _step = 'Transcripción con Whisper completada';
@@ -129,7 +139,7 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
         }
       }
     } catch (e) {
-      setState(() {
+      _safeSetState(() {
         _hasError = true;
         _step = 'Error durante la resolución de letras';
         _detail = e.toString();
@@ -138,7 +148,7 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
   }
 
   Future<void> _forceRegenerate() async {
-    setState(() {
+    _safeSetState(() {
       _isDone = false;
       _hasError = false;
       _progress = 0.3;
@@ -148,17 +158,17 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
     final lyricsService = context.read<LyricsService>();
     final success = await lyricsService.regenerateWithAI(widget.track.path);
     if (success) {
-      setState(() {
+      _safeSetState(() {
         _progress = 1.0;
         _isDone = true;
         _step = '¡Regeneración con Whisper completada!';
         _detail = 'El archivo .lrc ha sido actualizado con alineación al audio.';
       });
     } else {
-      setState(() {
+      _safeSetState(() {
         _hasError = true;
         _step = 'Error en la transcripción';
-        _detail = 'Verifica que backend/.venv tenga faster-whisper instalado.';
+        _detail = 'Verifica que el modelo Whisper GGML seleccionado esté descargado.';
       });
     }
   }

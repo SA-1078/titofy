@@ -3,19 +3,20 @@
 
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:metadata_god/metadata_god.dart';
 import 'package:window_manager/window_manager.dart';
 import 'app.dart';
+import 'core/services/titofy_native_bridge.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Inicializar media_kit y metadata_god con protección de fallback
+  // Inicializar media_kit y motor nativo Rust (lofty + symphonia + Whisper Vulkan/Metal)
   MediaKit.ensureInitialized();
-  try {
-    await MetadataGod.initialize();
-  } catch (e) {
-    debugPrint('[Titofy] MetadataGod no disponible, usando analizador de nombres: $e');
+  final native = TitofyNativeBridge.tryInstance();
+  if (native != null) {
+    debugPrint('[Titofy] Motor nativo Rust cargado correctamente');
+  } else {
+    debugPrint('[Titofy] Librería nativa Rust no encontrada; operando en modo fallback');
   }
 
   // Configurar ventana nativa

@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -7,12 +6,16 @@ import '../../core/theme/colors.dart';
 import '../../core/services/api_service.dart';
 import '../../core/services/player_service.dart';
 import '../../core/services/lyrics_service.dart';
-import '../../shell/window_controls.dart';
+import '../../core/services/notification_service.dart';
+import '../../core/services/library_service.dart';
+import 'widgets/studio_header.dart';
 import 'widgets/studio_audio_card.dart';
 import 'widgets/studio_strategy_card.dart';
 import 'widgets/studio_control_card.dart';
+import 'widgets/studio_responsive_row.dart';
 import 'widgets/studio_results_card.dart';
-import 'widgets/model_install_dialog.dart';
+import 'studio_helpers.dart';
+import 'studio_poll.dart';
 
 /// Estudio de Inteligencia Artificial para Transcripción y Alineación
 class StudioPage extends StatefulWidget {
@@ -22,22 +25,22 @@ class StudioPage extends StatefulWidget {
   State<StudioPage> createState() => _StudioPageState();
 }
 
-class _StudioPageState extends State<StudioPage> {
+class _StudioPageState extends State<StudioPage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   String? _selectedFilePath;
   String _selectedModel = 'small';
   String _selectedLanguage = 'auto';
   String _selectedMode = 'hybrid'; // 'hybrid', 'ai_only', 'online_only', 'align'
-
   bool _isProcessing = false;
+  int _runId = 0; // invalida sondeos de ejecuciones canceladas
   double _progressValue = 0.0;
   String _currentStatusText = 'Listo para procesar';
   List<dynamic> _resultLines = [];
   String? _resultSource;
-
   final TextEditingController _customLyricsCtrl = TextEditingController();
   final TextEditingController _artistCtrl = TextEditingController();
   final TextEditingController _titleCtrl = TextEditingController();
-
   Map<String, Map<String, dynamic>> _modelsInfo = {};
 
   @override
@@ -56,24 +59,15 @@ class _StudioPageState extends State<StudioPage> {
 
   Future<void> _loadModelsInfo() async {
     try {
-      final api = context.read<ApiService>();
-      final list = await api.getModels();
-      if (mounted && list.isNotEmpty) {
-        final map = <String, Map<String, dynamic>>{};
-        for (final m in list) {
-          map[m['id']?.toString() ?? ''] = m;
-        }
-        setState(() => _modelsInfo = map);
-      }
+      final map = await fetchStudioModelsInfo(context.read<ApiService>());
+      if (mounted && map != null) setState(() => _modelsInfo = map);
     } catch (_) {}
   }
 
   Future<void> _pickAudioFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: [
-        'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'mp4', 'mkv', 'webm', 'mov', 'avi'
-      ],
+      allowedExtensions: kStudioAudioExtensions,
       dialogTitle: 'Selecciona una pista para IA Studio',
     );
     if (res != null && res.files.single.path != null) {
@@ -86,18 +80,9 @@ class _StudioPageState extends State<StudioPage> {
           _artistCtrl.text = player.currentTrack!.artist;
           _titleCtrl.text = player.currentTrack!.title;
         } else {
-          final name = res.files.single.name;
-          final clean = name
-              .replaceAll(RegExp(r'\.[a-zA-Z0-9]+$'), '')
-              .replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), '')
-              .trim();
-          if (clean.contains(' - ')) {
-            final parts = clean.split(' - ');
-            _artistCtrl.text = parts[0].trim();
-            _titleCtrl.text = parts.sublist(1).join(' - ').trim();
-          } else {
-            _titleCtrl.text = clean;
-          }
+          final (artist, title) = parseStudioFileName(res.files.single.name);
+          if (artist != null) _artistCtrl.text = artist;
+          _titleCtrl.text = title;
         }
       });
     }
@@ -127,9 +112,51 @@ class _StudioPageState extends State<StudioPage> {
       return;
     }
 
+    // Si la pista proviene de YouTube, descargar automáticamente antes de procesar con Whisper
+    if (_selectedFilePath!.startsWith('youtube:')) {
+      setState(() {
+        _isProcessing = true;
+        _progressValue = 0.10;
+        _currentStatusText = 'Descargando audio de YouTube a tu biblioteca...';
+        _resultLines = [];
+      });
+
+      final lib = context.read<LibraryService>();
+      final targetFolder = lib.effectiveMusicFolder;
+      try {
+        final dlRes = await api.downloadYouTubeTrack(
+          videoId: _selectedFilePath!,
+          title: _titleCtrl.text.isNotEmpty ? _titleCtrl.text : null,
+          artist: _artistCtrl.text.isNotEmpty ? _artistCtrl.text : null,
+          targetFolder: targetFolder,
+        );
+        if (dlRes != null && dlRes['file_path'] != null) {
+          final localPath = dlRes['file_path'] as String;
+          _selectedFilePath = localPath;
+          lib.scanFolder(targetFolder);
+          notifyStudio(
+            context,
+            title: 'Descarga de YouTube completada',
+            message: '${dlRes['title'] ?? 'Pista'} guardada en $targetFolder',
+            type: NotificationType.download,
+            filePath: localPath,
+          );
+        }
+      } catch (e) {
+        if (_selectedMode != 'online_only') {
+          setState(() {
+            _isProcessing = false;
+            _currentStatusText = 'Error descargando pista de YouTube: $e';
+          });
+          return;
+        }
+      }
+    }
+
+    _runId++;
     setState(() {
       _isProcessing = true;
-      _progressValue = 0.15;
+      _progressValue = 0.20;
       _currentStatusText = 'Conectando con motor de IA local...';
       _resultLines = [];
     });
@@ -200,44 +227,33 @@ class _StudioPageState extends State<StudioPage> {
         }
 
         if (res != null) {
-          final rawProv = res['provider']?.toString() ?? '';
-          final rawSrc = res['source']?.toString() ?? '';
-          String displaySource = 'Fuente 1';
-          if (rawSrc == 'online_aligned' ||
-              rawProv.contains('Alineada') ||
-              rawProv.contains('calibrado')) {
-            displaySource = rawProv.isNotEmpty ? rawProv : 'Fuente 1 · Alineada con Audio';
-          } else if (rawSrc == 'ai_generated' || rawProv.toLowerCase().contains('whisper')) {
-            displaySource = 'Whisper IA (Transcripción)';
-          } else if (rawProv.contains('Fuente 1') || rawProv.toLowerCase().contains('lrclib')) {
-            displaySource = 'Fuente 1';
-          } else if (rawProv.contains('Fuente 2') || rawProv.toLowerCase().contains('netease')) {
-            displaySource = 'Fuente 2';
-          } else if (rawProv.contains('Fuente 3') ||
-              rawProv.toLowerCase().contains('genius') ||
-              rawProv.toLowerCase().contains('lyrist')) {
-            displaySource = 'Fuente 3';
-          } else {
-            displaySource = rawProv.isNotEmpty ? rawProv : rawSrc;
-          }
-
+          final displaySource = resolveStudioDisplaySource(res);
           setState(() {
             _progressValue = 1.0;
             _resultLines = res?['lines'] as List? ?? [];
             _resultSource = displaySource;
-            _currentStatusText =
-                '¡Proceso completado! (${_resultLines.length} líneas generadas)';
+            _currentStatusText = '¡Proceso completado! (${_resultLines.length} líneas generadas)';
           });
 
+          final trackName = studioTrackName(
+            title: _titleCtrl.text,
+            artist: _artistCtrl.text,
+            filePath: _selectedFilePath,
+          );
+
+          notifyStudio(
+            context,
+            title: 'Sincronización IA completada',
+            message: '$trackName (${_resultLines.length} líneas generadas con $displaySource)',
+            type: NotificationType.lyrics,
+            filePath: _selectedFilePath,
+          );
+
+          if (!mounted) return;
           try {
             final player = context.read<PlayerService>();
-            if (player.currentTrack != null &&
-                player.currentTrack!.path == _selectedFilePath) {
-              await context.read<LyricsService>().loadForAudio(
-                    player.currentTrack!.path,
-                    title: player.currentTrack!.title,
-                    artist: player.currentTrack!.artist,
-                  );
+            if (player.currentTrack != null && player.currentTrack!.path == _selectedFilePath) {
+              context.read<LyricsService>().applyResolvedResponse(res);
             }
           } catch (_) {}
         } else {
@@ -245,8 +261,15 @@ class _StudioPageState extends State<StudioPage> {
         }
       }
     } catch (e) {
+      final cleanMsg = humanizeStudioError(e);
+      notifyStudio(
+        context,
+        title: 'Error en proceso de IA',
+        message: cleanMsg,
+        type: NotificationType.error,
+        filePath: _selectedFilePath,
+      );
       if (mounted) {
-        final cleanMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         setState(() {
           _currentStatusText = 'Error: $cleanMsg';
           _progressValue = 0.0;
@@ -260,41 +283,48 @@ class _StudioPageState extends State<StudioPage> {
   }
 
   Future<void> _pollTask(ApiService api, String taskId) async {
-    for (int i = 0; i < 60; i++) {
-      await Future.delayed(const Duration(seconds: 1));
-      if (!mounted) return;
-      final statusData = await api.status(taskId);
-      if (statusData != null) {
-        final st = statusData['status'];
-        final prog = (statusData['progress'] as num?)?.toDouble() ?? 50.0;
+    final runId = _runId;
+    final done = await pollStudioTask(
+      fetch: () => api.status(taskId),
+      isActive: () => mounted && _isProcessing && runId == _runId,
+      onProgress: (st, prog) => setState(() {
+        _progressValue = (prog / 100).clamp(0.1, 0.95);
+        _currentStatusText = 'Procesando en segundo plano ($st: ${prog.toInt()}%)...';
+      }),
+    );
+    if (done == null || !mounted) return;
 
-        if (mounted) {
-          setState(() {
-            _progressValue = (prog / 100).clamp(0.1, 0.95);
-            _currentStatusText = 'Procesando en segundo plano ($st: ${prog.toInt()}%)...';
-          });
-        }
-
-        if (st == 'done') {
-          if (mounted) {
-            setState(() {
-              _progressValue = 1.0;
-              _currentStatusText = '¡Alineación completada exitosamente!';
-            });
-          }
-          break;
-        } else if (st == 'error') {
-          throw Exception(statusData['error'] ?? 'Fallo desconocido en la tarea');
-        }
+    final result = studioTaskResult(done);
+    final trackName = studioTrackName(
+      title: _titleCtrl.text,
+      artist: _artistCtrl.text,
+      filePath: _selectedFilePath,
+    );
+    notifyStudio(
+      context,
+      title: 'Alineación IA completada',
+      message: '$trackName: letras y audio sincronizados con éxito',
+      type: NotificationType.lyrics,
+      filePath: _selectedFilePath,
+    );
+    setState(() {
+      _progressValue = 1.0;
+      _currentStatusText = '¡Alineación completada exitosamente!';
+      if (result != null) {
+        _resultLines = result.lines;
+        _resultSource = resolveStudioDisplaySource(result.response);
       }
+    });
+    final track = context.read<PlayerService>().currentTrack;
+    if (result != null && track != null && track.path == _selectedFilePath) {
+      context.read<LyricsService>().applyResolvedResponse(result.response);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final api = context.watch<ApiService>();
-    final c = context.colors;
-
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SingleChildScrollView(
@@ -303,121 +333,52 @@ class _StudioPageState extends State<StudioPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Cabecera Principal ──────────────────────────────────────────
-            Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: c.primary.withOpacity(0.35),
-                        blurRadius: 16,
-                      ),
-                    ],
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Image.asset(
-                    'assets/images/logo.png',
-                    fit: BoxFit.cover,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Titofy IA Studio',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: c.textPrimary,
-                        letterSpacing: -0.4,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      api.isOnline
-                          ? 'Motor FastAPI conectado (localhost:8642) · Whisper con aceleración local'
-                          : 'Aviso: Servidor local no detectado en el puerto 8642',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: api.isOnline ? AppColors.success : AppColors.warning,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                WindowControls(isDark: c.isDark),
-              ],
-            ),
+            StudioHeader(api: api),
 
             const SizedBox(height: 22),
 
-            // ── Disposición Modular de Dos Columnas ─────────────────────────
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── Columna Izquierda: Audio y Parámetros (flex: 7) ───────────
-                Expanded(
-                  flex: 7,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      StudioAudioCard(
-                        selectedFilePath: _selectedFilePath,
-                        artistCtrl: _artistCtrl,
-                        titleCtrl: _titleCtrl,
-                        onPickFile: _pickAudioFile,
-                        onUseCurrentTrack: _useCurrentTrack,
-                      ),
-                      const SizedBox(height: 16),
-                      StudioStrategyCard(
-                        selectedMode: _selectedMode,
-                        selectedModel: _selectedModel,
-                        selectedLanguage: _selectedLanguage,
-                        customLyricsCtrl: _customLyricsCtrl,
-                        modelsInfo: _modelsInfo,
-                        onModeChanged: (mode) => setState(() => _selectedMode = mode),
-                        onModelChanged: (model) => setState(() => _selectedModel = model),
-                        onLanguageChanged: (lang) => setState(() => _selectedLanguage = lang),
-                        onRefreshModels: _loadModelsInfo,
-                      ),
-                    ],
-                  ),
-                ),
+            // ── Zona 01: Archivo de Audio (Ancho Completo Superior) ──────────
+            StudioAudioCard(
+              selectedFilePath: _selectedFilePath,
+              artistCtrl: _artistCtrl,
+              titleCtrl: _titleCtrl,
+              onPickFile: _pickAudioFile,
+              onUseCurrentTrack: _useCurrentTrack,
+            ),
 
-                const SizedBox(width: 18),
+            const SizedBox(height: 18),
 
-                // ── Columna Derecha: Control Hub y Ejecución (flex: 5) ────────
-                Expanded(
-                  flex: 5,
-                  child: Column(
-                    children: [
-                      StudioControlCard(
-                        isProcessing: _isProcessing,
-                        progressValue: _progressValue,
-                        currentStatusText: _currentStatusText,
-                        selectedMode: _selectedMode,
-                        selectedModel: _selectedModel,
-                        selectedLanguage: _selectedLanguage,
-                        api: api,
-                        onStartProcessing: () => _processAudio(api),
-                        onCancelProcessing: () {
-                          setState(() {
-                            _isProcessing = false;
-                            _progressValue = 0.0;
-                            _currentStatusText = 'Cancelado por el usuario';
-                          });
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            // ── Zona 02 y Zona 03: Configuración (60%) y Procesamiento (40%) ──
+            StudioResponsiveRow(
+              strategy: StudioStrategyCard(
+                selectedMode: _selectedMode,
+                selectedModel: _selectedModel,
+                selectedLanguage: _selectedLanguage,
+                customLyricsCtrl: _customLyricsCtrl,
+                modelsInfo: _modelsInfo,
+                onModeChanged: (mode) => setState(() => _selectedMode = mode),
+                onModelChanged: (model) => setState(() => _selectedModel = model),
+                onLanguageChanged: (lang) => setState(() => _selectedLanguage = lang),
+                onRefreshModels: _loadModelsInfo,
+              ),
+              control: StudioControlCard(
+                isProcessing: _isProcessing,
+                progressValue: _progressValue,
+                currentStatusText: _currentStatusText,
+                selectedMode: _selectedMode,
+                selectedModel: _selectedModel,
+                selectedLanguage: _selectedLanguage,
+                api: api,
+                onStartProcessing: () => _processAudio(api),
+                onCancelProcessing: () {
+                  _runId++;
+                  setState(() {
+                    _isProcessing = false;
+                    _progressValue = 0.0;
+                    _currentStatusText = 'Cancelado por el usuario';
+                  });
+                },
+              ),
             ),
 
             // ── Resultados de Letras Sincronizadas ──────────────────────────

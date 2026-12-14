@@ -1,103 +1,43 @@
-# 🎵 Titofy — Suite de Letras Sincronizadas, Reproductor Nativo e IA Local
+# 🎵 Titofy v3.1 — Suite Nativa de Letras Sincronizadas, Reproductor e IA Local (Flutter + Rust)
 
-**Titofy** es una herramienta integral para obtener, calibrar, transcribir y reproducir letras de canciones (`.lrc`) sincronizadas con archivos locales de audio, además de incluir visualizadores espectrales reactivos en tiempo real.
+**Titofy** es una suite de escritorio y terminal para obtener, calibrar, transcribir y reproducir letras sincronizadas (`.lrc`) junto a archivos locales de audio y pistas de YouTube/YouTube Music, con visualizadores espectrales reactivos en tiempo real y aceleración GPU local **sin Python, sin CUDA Toolkit y sin servidores locales en Desktop**.
 
-Incluye:
-- **App Desktop (Flutter)**: Interfaz gráfica nativa oficial **v1.0.0** para **Linux** y **Windows** con modo karaoke, Studio IA offline, gestión de listas de reproducción y paleta de colores personalizable.
-- **CLI (Terminal TUI)**: Reproductor de letras con scroll continuo y visualizador FFT de 112 bandas Truecolor (v2.3).
-- **Motor Híbrido & API FastAPI**: Búsqueda remota (LRCLIB / Lyrics.ovh), calibración mediante **Forced Alignment** y transcripción offline con **faster-whisper** (CTranslate2) en GPU/CPU.
-- **Instaladores Oficiales**: Paquetes de instalación listos para usar en la carpeta `INSTALADORES/` (`Titofy-Setup-v1.0.0.exe` para Windows y script de integración nativa para Linux).
-
----
-
-## ✨ Novedades en CLIv2.3 & Desktop v1.0
-
-- 🚀 **Primera versión oficial de Titofy Desktop (v1.0.0)**:
-  - Lanzamiento completo para **Windows 10/11** y **Linux** (Ubuntu, Debian, Fedora, Arch).
-  - Instalador gráfico para Windows: **`Titofy-Setup-v1.0.0.exe`** con asistente de instalación paso a paso, términos de licencia y accesos directos.
-  - Instalador nativo para Linux: Script de instalación de 1 comando con integración en el menú de aplicaciones, íconos del sistema y comando global `titofy`.
-  - **Selector de Color de la Aplicación**: Personalización de temas y acentos de color dinámicos.
-  - **Atajos directos de listas de reproducción**: Añade pistas al vuelo desde el reproductor inferior.
-  - **Studio IA**: Transcripción y sincronización de canciones offline con modelos Whisper calibrados según el tipo de audio.
-- ⚡ **Mejoras en el Motor y CLI (v2.3)**:
-  - Optimización en la normalización de metadatos multi-artista y eliminación de etiquetas de calidad.
-  - Mayor tolerancia a fallos de conexión y resolución híbrida de 3 niveles en tiempo récord.
-
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                 PIPELINE DE RESOLUCIÓN                                 │
-│                                                                                        │
-│   [Audio Local] ──► Normalizador Multi-Artista ──► Generación de 5 Consultas           │
-│                              │                                                         │
-│       ┌──────────────────────┴──────────────────────┐                                  │
-│       ▼                                             ▼                                  │
-│  [NIVEL 1: LRCLIB]                             [NIVEL 2: Lyrics.ovh]                   │
-│  Sincronización remota (<0.5s)                 Texto plano                             │
-│       │                                             │                                  │
-│       └──────────────────────┬──────────────────────┘                                  │
-│                              ▼                                                         │
-│               [CALIBRACIÓN: Forced Alignment]                                          │
-│               Alineación de texto plano con el audio local (~1.5s)                     │
-│                              │ (Si no hay coincidencias online)                        │
-│                              ▼                                                         │
-│               [NIVEL 3: Whisper Local (Offline)]                                       │
-│               Transcripción completa con faster-whisper                                │
-│                              │                                                         │
-│                              ▼                                                         │
-│               [Archivo .lrc local]                                                     │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-```
+### 🧩 Arquitectura v3.1 (0 % Python)
+- **App Desktop (Flutter — Linux, Windows y macOS):** Interfaz gráfica nativa con modo karaoke, visualizadores GPU (Espectro Neón unificado, Modo Ritmo con detección acústica real), IA Studio offline, biblioteca SQLite, playlists de YouTube y 8 temas de acento neón.
+- **Motor Nativo Rust (`rust/crates/titofy-core` + `titofy-ffi`):**
+  - Enlazado directamente en memoria vía `dart:ffi` (`libtitofy_ffi.so`, `titofy_ffi.dll`, `libtitofy_ffi.dylib`) — sin puertos TCP, sin procesos zombis y arranque instantáneo.
+  - **IA Local con `whisper-rs` (`whisper.cpp`):** Modelos oficiales **GGML FP16 completos** (`ggml-base.bin`, `ggml-small.bin`, `ggml-large-v3-turbo.bin`) con aceleración **Vulkan** (NVIDIA RTX con `KHR_coopmat`, AMD e Intel en Windows/Linux) y **Metal** (Apple Silicon en macOS), con fallback automático a CPU.
+  - **Audio y Metadatos 100 % Rust:** Decodificación nativa (`symphonia` + `rubato`), análisis acústico de beats en memoria para el Modo Ritmo (sin `ffmpeg`) y lectura de etiquetas ID3/Vorbis/MP4/FLAC + portadas con `lofty` (sin `ffprobe` ni `metadata_god`).
+  - **YouTube sin Python:** Extracción de playlists, streaming CDN y descargas invocando el binario standalone oficial de `yt-dlp` + fallback `oEmbed` en `reqwest`.
+- **Puente CLI (`rust/crates/titofy-server`) + CLI (`cli/`):** Servidor HTTP ligero en Axum y subcomandos nativos (`transcribe`, `align`) sobre el mismo `titofy-core` para mantener la CLI operativa sin Python.
 
 ---
 
-## ⚙️ Arquitectura del Motor Híbrido
+## ✨ Novedades en v3.1 (Estabilización, Búsqueda en YouTube y Código Modular)
 
-### Niveles de Resolución
+La 3.1 es una versión de **estabilización** sobre la migración a Rust de la 3.0: 98 hallazgos de una revisión completa (23 de gravedad alta, 41 media y 34 baja) fueron corregidos, y se añadió la búsqueda en YouTube desde el buscador.
 
-| Nivel | Método | Tiempo estimado (GPU) | Comportamiento |
-| :---: | :--- | :---: | :--- |
-| **1** | **LRCLIB** | `< 0.5s` | Descarga timestamps listos. Se activa en primera instancia. |
-| **2** | **Lyrics.ovh + Forced Alignment** | `~ 1.5s` | Si solo existe letra en texto plano, Whisper alinea cada línea con el audio local. |
-| **3** | **Whisper Local** | `~ 2-5s` | Fallback offline si la pista no existe en las APIs remotas. |
+- 🔎 **Buscador mejorado + búsqueda en YouTube:**
+  - La búsqueda local ignora acentos y signos y exige que aparezcan **todas** las palabras de la consulta, en cualquier orden y repartidas entre título, artista y álbum.
+  - Si no hay resultados locales, la pantalla se limpia y muestra un botón **Buscar en YouTube**; los resultados aparecen en la propia página (miniatura, título, artista, duración) con descarga directa a tu carpeta de música.
+- 🛡️ **Seguridad del motor local:**
+  - El servidor HTTP exige un token por arranque (`X-Titofy-Token`, publicado en `~/.titofy/server.token`) y valida el `Host` (anti DNS rebinding): una web abierta en el navegador ya no puede apagarlo ni usarlo.
+  - Los modelos Whisper se verifican con **SHA-256 oficial y tamaño exacto**; la descarga se reanuda con `Range`, usa timeout por inactividad y evita descargas duplicadas.
+  - `yt-dlp` verifica los certificados TLS y solo reintenta sin verificar si falla específicamente por TLS (proxies corporativos), dejando un aviso en el log.
+- 🎤 **Letras más fiables:**
+  - El postproceso ya no sustituye letras cantadas por `(música)`; la alineación forzada descarta anclas falsas y la calibración no toma ruido como primera voz.
+  - Parser LRC robusto (varias marcas por línea, `[mm:ss:xx]`, `[offset:]`), proveedores con timeout y reintento acotado, validación de título en Genius/Lyrist y caché de letras por ruta completa.
+  - Normalizador y títulos de YouTube corregidos (`feat`, `AC/DC`, `100% Pure Love`, `Mr. Brightside`…).
+- 🎧 **Reproductor y visualizadores:**
+  - Mini reproductor adaptable (se ajusta hasta el ancho mínimo de 900 px), volumen en vivo, duraciones con horas y letras centradas al saltar por la barra.
+  - Espectro y Karaoke ya no se congelan en pausa, el Modo Ritmo compensa la latencia de audio y el shader neón no deja costuras con graves altos.
+  - Aviso visible cuando Windows no tiene dispositivo de audio y freno al bucle de reproducción si mpv no puede abrir un archivo.
+- 🗂️ **Calidad de código:** ningún archivo de código supera las **400 líneas** y los tests viven **siempre en archivos separados** (reglas en [`CLAUDE.md`](CLAUDE.md)). Base de verificación: 136 tests de Rust, 79 de Dart y `flutter analyze` sin errores ni advertencias.
 
-- **Nivel 1 (LRCLIB)**: Búsqueda estricta y difusa en endpoints `/api/get` y `/api/search`. Genera el archivo `.lrc` directamente si hay coincidencia temporal.
-- **Nivel 2 (Lyrics.ovh + Forced Alignment)**: Obtiene la letra en texto plano y ejecuta `stable-whisper` localmente para calcular los timestamps reales del archivo del usuario, omitiendo intros o diferencias de versiones.
-- **Nivel 3 (Transcripción pura)**: `faster-whisper` (CTranslate2) transcribe el audio completo y aplica filtros (`hallucination.py`) para descartar repeticiones erróneas.
-
----
-
-### Normalización de Nombres ([normalizer.py](backend/lyrics/normalizer.py))
-
-Limpia metadatos y genera variantes de búsqueda para evitar fallos por nombres de archivos provenientes de rips o YouTube:
-
-1. **Limpieza de etiquetas**: Remueve tags de resolución y tipo (`[Official Video]`, `(1080p)`, `[320kbps]`, `(En Vivo)`, etc.).
-2. **Separación de artistas**: Parsea patrones como `_`, `,`, `&` y `ft.` (`"Silvestre Dangond_ NATTI NATASHA"` ➔ `["Silvestre Dangond", "NATTI NATASHA"]`).
-3. **Generación de consultas ordenadas**:
-   ```text
-   Archivo: "Silvestre Dangond_ NATTI NATASHA - Justicia (Official Video).mp3"
-     1. "Silvestre Dangond" + "Justicia"
-     2. "Silvestre Dangond, NATTI NATASHA" + "Justicia"
-     3. "Silvestre Dangond & NATTI NATASHA" + "Justicia"
-     4. "NATTI NATASHA" + "Justicia"
-     5. "Justicia Silvestre Dangond"
-   ```
+> La interfaz se reorganizará en una próxima versión; esta mantiene el diseño de la 3.0.
 
 ---
 
-### Alineación de Estrofas ([align.py](backend/whisper_engine/align.py))
-
-Para evitar que Whisper colapse varias líneas cortas en un solo renglón largo por pausas acústicas, el método `map_words_to_original_lines()`:
-- Extrae marcas de tiempo a nivel de palabra.
-- Mapea el inicio del verso al timestamp de la primera palabra detectada, conservando los saltos de línea del texto original.
-- Inserta una etiqueta `[00:00.00] (intro)` si detecta silencios o secciones instrumentales superiores a 8 segundos al inicio.
-
----
-
-### Manejo de Estado en Disco
-
-- Se eliminó el almacenamiento en base de datos SQLite intermedia (`lyrics_cache.db`).
-- El archivo `.lrc` local junto a la pista es la única referencia del sistema.
-- La opción de regeneración sobreescribe directamente el archivo `.lrc` existente mediante una nueva consulta o recalibración.
 
 ---
 
@@ -105,10 +45,10 @@ Para evitar que Whisper colapse varias líneas cortas en un solo renglón largo 
 
 | Módulo | Estado | Descripción |
 | :--- | :---: | :--- |
-| **Titofy Desktop (Flutter)** | 🟢 Estable (v1.0.0) | Reproductor gráfico nativo para Linux y Windows con soporte de karaoke e IA. |
-| **Titofy CLI (Node.js)** | 🟢 Estable (v2.3) | Menú interactivo, reproductor con scroll y visualizador FFT. |
-| **Backend (Python)** | 🟢 Estable (v1.0.0) | Motor híbrido, Forced Alignment, faster-whisper y API FastAPI. |
-| **Instaladores Oficiales** | 🟢 Disponible | Script automatizado para Linux y ejecutable `Titofy-Setup-v1.0.0.exe` para Windows. |
+| **Titofy Core (`rust/crates/titofy-core`)** | 🟢 Estable (v3.1) | Motor Whisper FP16 Vulkan/Metal, audio `symphonia`, metadatos `lofty`, letras híbridas, beats, YouTube y búsqueda en YouTube. |
+| **Titofy Desktop (`desktop/` + `titofy-ffi`)** | 🟢 Estable (v3.1) | App Flutter nativa para **Linux, Windows y macOS** conectada en memoria vía `dart:ffi`. |
+| **Titofy Server (`rust/crates/titofy-server`)** | 🟢 Estable (v3.1) | Binario HTTP Axum (autenticado por token) y subcomandos CLI (`transcribe`, `align`) que alimentan `cli/` sin Python. |
+| **Titofy CLI (`cli/`)** | 🟢 Operativa (v3.1) | Interfaz de terminal y visualizador FFT de 112 bandas sobre `titofy-server` (próxima Fase 7: reescritura a `ratatui` en Rust). |
 
 ---
 
@@ -116,123 +56,105 @@ Para evitar que Whisper colapse varias líneas cortas en un solo renglón largo 
 
 ```text
 titofy/
-├── INSTALADORES/                → Instaladores listos para producción (Linux y Windows)
-│   ├── linux/                   → Instalador y desinstalador nativo (.sh)
-│   ├── windows/                 → Asistente Inno Setup (.iss) y compilador de Windows
-│   └── README.md                → Guía pública de instalación
+├── rust/                                 → Workspace Cargo (0 % Python)
+│   ├── Cargo.toml
+│   └── crates/
+│       ├── titofy-core/                  → Núcleo agnóstico (Whisper, audio, beats, letras, lofty, YouTube)
+│       ├── titofy-ffi/                   → Librería dinámica C ABI (`libtitofy_ffi.so` / `.dll` / `.dylib`)
+│       └── titofy-server/                → Binario Axum HTTP + CLI (`serve`, `transcribe`, `align`)
 │
-├── backend/                     → API local y motor IA (Python 3.11+)
-│   ├── api_server.py            → Servidor FastAPI (http://127.0.0.1:8642/docs)
-│   ├── whisper_transcribe.py    → Transcripción CLI offline
-│   ├── whisper_align.py         → Forced Alignment CLI
-│   ├── lyrics/                  → Resolución de letras y normalización
-│   │   ├── resolver.py          → Orquestador de los 3 niveles
-│   │   ├── normalizer.py        → Limpieza de tags y generación de variantes
-│   │   ├── models.py            → Modelos Pydantic
-│   │   └── providers/           → Clientes LRCLIB y Lyrics.ovh
-│   ├── whisper_engine/          → Carga de modelos y alineación temporal
-│   ├── postprocess/             → Filtros anti-alucinación
-│   ├── config.yaml              → Configuración general
-│   └── requirements.txt
+├── desktop/                              → App Flutter (Linux, Windows y macOS)
+│   ├── lib/core/services/
+│   │   ├── titofy_native_bridge.dart     → Puente `dart:ffi` hacia `titofy-ffi`
+│   │   ├── api_service.dart              → Fachada reactiva del motor nativo (+ `api/`)
+│   │   ├── audio_beat_analysis_service.dart → Perfil de beats vía Rust `symphonia`
+│   │   └── library_service.dart          → Escaneo y portadas vía Rust `lofty`
+│   ├── lib/features/music/youtube_search/ → Búsqueda y descarga desde YouTube
+│   ├── test/                             → Tests de Dart (siempre fuera de `lib/`)
+│   ├── linux/                            → CMake con empaquetado automático de `libtitofy_ffi.so`
+│   ├── windows/                          → CMake con empaquetado automático de `titofy_ffi.dll`
+│   └── macos/                            → Proyecto macOS + entitlements + Metal
 │
-├── cli/                         → Interfaz de terminal (Node.js)
-│   ├── index.js                 → Punto de entrada CLI
-│   ├── generate-lrc.js          → Generador manual vía terminal
-│   ├── src/
-│   │   ├── ascii-player/        → Visualizador FFT de 112 bandas
-│   │   ├── player.js            → Reproductor con scroll sincronizado
-│   │   ├── api-client.js        → Cliente HTTP para FastAPI
-│   │   └── ui/                  → Menús y lógica de terminal
-│   └── package.json
-│
-├── desktop/                     → Aplicación Flutter (Linux / Windows)
-└── README.md
+├── cli/                                  → Interfaz de terminal (conectada a `titofy-server`)
+├── INSTALADORES/                         → Instaladores nativos para Linux y Windows
+└── .github/workflows/                    → CI/CD automatizado: `build_linux.yml`, `build_windows.yml`, `build_macos.yml`
 ```
 
 ---
 
-## ⚙️ Requisitos
+## 📦 Compilación e Instalación desde Código Fuente
 
-- **Node.js**: v18+
-- **Python**: v3.10+ (recomendado 3.11+)
-- **FFmpeg / ffplay**: v4.4+
-- **Flutter**: v3.19+ (opcional, solo para compilar desktop)
+### Requisitos Previos
+- **Rust** (`rustup` / `cargo` 1.80+)
+- **Flutter** (3.24+)
+- **Compilación GPU:**
+  - **Linux:** `sudo apt install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libvulkan-dev glslc`
+  - **Windows:** Visual Studio Build Tools + Vulkan SDK (`glslc`)
+  - **macOS:** Xcode Command Line Tools (Metal incluido nativamente)
+- **YouTube (opcional):** binario standalone `yt-dlp` en `PATH` o en `bin/` junto al ejecutable (empaquetado automáticamente en los releases oficiales).
 
----
-
-## 🚀 Instalación
-
-### 1. Clonar el repositorio
-
+### 1. Compilar el Motor Nativo Rust
 ```bash
-git clone https://github.com/tu-usuario/titofy.git
+git clone https://github.com/SA-1078/titofy.git
 cd titofy
+git checkout 3.1
+
+cd rust
+# Linux / Windows (GPU Vulkan universal: NVIDIA, AMD e Intel)
+cargo build --release --workspace --features titofy-core/vulkan
+
+# macOS (GPU Apple Silicon / Metal)
+cargo build --release --workspace --features titofy-core/metal
 ```
 
-### 2. Backend (Python)
-
+### 2. Compilar e Instalar Titofy Desktop
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+# Linux (compila Rust + Flutter e instala en el menú del sistema)
+bash INSTALADORES/linux/instalar_linux.sh
+
+# O ejecutar directamente en desarrollo
+cd desktop
+flutter pub get
+flutter run -d linux   # o -d windows / -d macos
 ```
 
-### 3. CLI (Node.js)
-
-```bash
-cd ../cli
-npm install
-```
-
-### 4. Dependencias del sistema (FFmpeg)
-
-```bash
-# Ubuntu / Debian
-sudo apt update && sudo apt install -y ffmpeg
-
-# Windows
-winget install Gyan.FFmpeg
-```
-
----
-
-## 🎮 Uso
-
-Iniciar el menú interactivo:
-
+### 3. Usar Titofy CLI (Terminal)
 ```bash
 cd cli
+npm install
 npm start
 ```
 
-Opciones principales:
-- **Escaneo y sincronización**: Búsqueda y descarga automática de `.lrc`.
-- **Transcripción offline**: Selección de modelos Whisper (`base`, `small`, `turbo`).
-- **Forced Alignment**: Alineación de un `.txt` arbitrario contra un audio local.
-- **Reproductor TUI**: Modo clásico de terminal o visualizador FFT de 112 bandas.
-- **Procesamiento por lotes**: Generación desatendida para directorios completos.
+---
+
+## 🧪 Pruebas y Reglas de Código
+
+```bash
+# Rust (motor, FFI y servidor)
+cd rust && cargo test --workspace
+
+# Dart / Flutter
+cd desktop && flutter analyze --no-pub --no-fatal-infos && flutter test --no-pub
+
+# CLI (sintaxis)
+node --check cli/src/**/*.js
+```
+
+Reglas del repositorio (detalle en [`CLAUDE.md`](CLAUDE.md)):
+- **Máximo 400 líneas por archivo de código**; si se supera, se divide por responsabilidad y se reexporta (`pub use` / `export` / `module.exports`) sin romper imports.
+- **Los tests nunca se mezclan con el código de producción:** en Rust `#[cfg(test)] mod tests;` con el código en `<módulo>/tests.rs`; en Dart, en `desktop/test/`; en JS, en archivos aparte.
 
 ---
 
-## 🤖 Rendimiento de Modelos Whisper
+## 🤖 Modelos Whisper Oficiales (GGML FP16 Completo)
 
-| Modelo | Parámetros | VRAM / RAM | Tiempo en GPU (pista 3.5 min) | Tiempo en CPU (int8) |
-| :--- | :---: | :---: | :---: | :---: |
-| **`base`** | 74M | ~1 GB | ~1-2 segundos | ~10-15 segundos |
-| **`small`** | 244M | ~2 GB | ~2-4 segundos | ~20-25 segundos |
-| **`turbo`** | 809M | ~4 GB | ~3-5 segundos | ~30-40 segundos |
+Los modelos se descargan bajo demanda desde [`ggerganov/whisper.cpp`](https://huggingface.co/ggerganov/whisper.cpp) con escritura atómica y verificación **SHA-256** (sin cuantizaciones con pérdida):
 
----
-
-## 🔧 Endpoints FastAPI
-
-La API corre por defecto en `http://127.0.0.1:8642` (documentación en `/docs`):
-- `POST /lyrics/resolve` — Ejecuta el pipeline de resolución en 3 niveles.
-- `POST /transcribe` — Transcripción directa de audio con Whisper.
-- `POST /align` — Forced alignment entre audio y texto provisto.
-- `POST /postprocess` — Filtro y limpieza de timestamps en archivos `.lrc`.
-- `GET /health` — Estado del servicio y disponibilidad de GPU/CUDA.
+| ID | Archivo GGML (FP16) | Tamaño | Uso recomendado |
+| :--- | :--- | :---: | :--- |
+| **`base`** | `ggml-base.bin` | ~148 MB | Máxima velocidad en audios claros |
+| **`small`** | `ggml-small.bin` | ~488 MB | Equilibrio óptimo precisión/velocidad |
+| **`turbo`** | `ggml-large-v3-turbo.bin` | ~1.62 GB | Máxima fidelidad acústica SOTA |
 
 ---
 
@@ -241,8 +163,9 @@ La API corre por defecto en `http://127.0.0.1:8642` (documentación en `/docs`):
 Este proyecto está licenciado bajo la **Licencia Pública General GNU v3.0 (GPL-3.0)**.
 Consulta el archivo [LICENSE](LICENSE) para más detalles.
 
+*(La versión legacy con backend Python se conserva archivada en la rama `2.4.1`).*
+
 ---
 
-*Titofy v2.3 & Titofy Desktop v1.0 — Letras sincronizadas con la velocidad de la nube y la potencia de tu GPU local.*
-
+*Titofy v3.1 — Flutter Desktop + Motor Nativo Rust (Vulkan / Metal).*
 Titofy - Santiago Colimba. Todos los derechos reservados ©2026.

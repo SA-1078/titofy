@@ -1,0 +1,27 @@
+[package]
+name = "titofy-server"
+description = "Servidor HTTP local (Axum) y puente CLI sobre titofy-core sin Python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "titofy-server"
+path = "src/main.rs"
+
+[dependencies]
+titofy-core = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+
+[features]
+default = []
+vulkan = ["titofy-core/vulkan"]
+metal = ["titofy-core/metal"]

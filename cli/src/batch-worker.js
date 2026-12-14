@@ -15,7 +15,7 @@
 const { spawn } = require("child_process");
 const path = require("path");
 const { createLogger } = require("./logger");
-const { resolvePython } = require("./python-resolver");
+const { resolveTitofyServer } = require("./rust-engine-resolver");
 
 const log = createLogger("batch");
 
@@ -102,27 +102,26 @@ class BatchProcessor {
   }
 
   /**
-   * Ejecuta una sola tarea de transcripción como proceso Python.
+   * Ejecuta una sola tarea de transcripción mediante el binario nativo `titofy-server` (Rust).
    */
   _runSingleTask(task, onProgressCallback = null) {
     return new Promise((resolve, reject) => {
-      const scriptPath = path.join(__dirname, "..", "..", "backend", "whisper_transcribe.py");
-      const pythonBin = resolvePython(this.systemEnv);
+      const serverBin = resolveTitofyServer(this.systemEnv);
 
-      if (!pythonBin) {
-        reject(new Error("Python 3.11+ no disponible. Define PYTHON o instala Python en PATH."));
+      if (!serverBin) {
+        reject(new Error("Binario nativo 'titofy-server' no encontrado. Compila con: cd rust && cargo build --release -p titofy-server"));
         return;
       }
 
       const args = [
-        scriptPath,
+        "transcribe",
         task.audioPath,
-        "--output", task.outputPath || "",
+        ...(task.outputPath ? ["--output", task.outputPath] : []),
         "--model", task.model,
         "--language", task.language,
-      ].filter(Boolean);
+      ];
 
-      const proc = spawn(pythonBin, args, {
+      const proc = spawn(serverBin, args, {
         stdio: "pipe",
         env: this.systemEnv,
       });

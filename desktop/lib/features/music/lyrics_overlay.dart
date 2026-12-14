@@ -31,17 +31,40 @@ class _LyricsOverlayState extends State<LyricsOverlay> {
     super.dispose();
   }
 
+  // Una clave por línea: las alturas son variables (la activa es más grande y
+  // puede ocupar varias líneas), así que se centra con la posición real.
+  final Map<int, GlobalKey> _lineKeys = {};
+
+  GlobalKey _keyFor(int index) => _lineKeys.putIfAbsent(index, GlobalKey.new);
+
   void _scrollToActive(int index, int totalLines) {
     if (index == _lastAutoScrolledIndex || !_scrollController.hasClients) return;
     _lastAutoScrolledIndex = index;
+    _centerLine(index, retry: true);
+  }
 
-    // Aproximación de 60px por línea
-    const itemHeight = 64.0;
-    final targetOffset = (index * itemHeight) - 200.0;
-    _scrollController.animateTo(
-      targetOffset.clamp(0.0, _scrollController.position.maxScrollExtent),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutCubic,
+  void _centerLine(int index, {required bool retry}) {
+    if (!mounted || !_scrollController.hasClients) return;
+    final lineContext = _lineKeys[index]?.currentContext;
+    if (lineContext != null) {
+      Scrollable.ensureVisible(
+        lineContext,
+        alignment: 0.4,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+    if (!retry) return;
+    // La línea aún no está construida (fuera del viewport): saltar a una
+    // posición aproximada para que se construya y luego centrarla con exactitud.
+    const approxItemHeight = 52.0;
+    _scrollController.jumpTo(
+      (index * approxItemHeight - 200.0)
+          .clamp(0.0, _scrollController.position.maxScrollExtent),
+    );
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _centerLine(index, retry: false),
     );
   }
 
@@ -239,6 +262,7 @@ class _LyricsOverlayState extends State<LyricsOverlay> {
                           final isActive = index == lyrics.currentIndex;
 
                           return GestureDetector(
+                            key: _keyFor(index),
                             onTap: () => player.seekTo(line.time),
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 250),

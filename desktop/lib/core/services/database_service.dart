@@ -3,47 +3,18 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
+import '../models/playlist_model.dart';
+import 'db/database_schema.dart';
+import 'db/playlist_repository.dart';
+import 'db/track_repository.dart';
 
-/// Modelo de Lista de Reproducción del usuario
-class PlaylistModel {
-  final int id;
-  final String name;
-  final String? description;
-  final int createdAt;
-  final int updatedAt;
-  final int trackCount;
-
-  PlaylistModel({
-    required this.id,
-    required this.name,
-    this.description,
-    required this.createdAt,
-    required this.updatedAt,
-    this.trackCount = 0,
-  });
-
-  PlaylistModel copyWith({
-    int? id,
-    String? name,
-    String? description,
-    int? createdAt,
-    int? updatedAt,
-    int? trackCount,
-  }) {
-    return PlaylistModel(
-      id: id ?? this.id,
-      name: name ?? this.name,
-      description: description ?? this.description,
-      createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? this.updatedAt,
-      trackCount: trackCount ?? this.trackCount,
-    );
-  }
-}
+export '../models/playlist_model.dart';
 
 /// Servicio local de persistencia con SQLite para Titofy
 class DatabaseService extends ChangeNotifier {
   Database? _db;
+  TrackRepository? _tracks;
+  PlaylistRepository? _lists;
   bool _isInitialized = false;
 
   bool get isInitialized => _isInitialized;
@@ -77,12 +48,15 @@ class DatabaseService extends ChangeNotifier {
 
       final dbPath = p.join(appDir.path, 'titofy_library.db');
       _db = sqlite3.open(dbPath);
+      _tracks = TrackRepository(_db!);
+      _lists = PlaylistRepository(_db!);
 
       _db!.execute('PRAGMA foreign_keys = ON;');
       _db!.execute('PRAGMA journal_mode = WAL;');
 
-      _createTables();
+      DatabaseSchema.migrate(_db!);
       _loadSettings();
+      _flushPendingSettings();
       _loadFavorites();
       _loadPlaylists();
 
@@ -92,64 +66,6 @@ class DatabaseService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[DatabaseService] Error al inicializar SQLite: $e');
     }
-  }
-
-  void _createTables() {
-    if (_db == null) return;
-
-    _db!.execute('''
-      CREATE TABLE IF NOT EXISTS app_settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-    ''');
-
-    _db!.execute('''
-      CREATE TABLE IF NOT EXISTS tracks (
-        path TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        artist TEXT NOT NULL,
-        album TEXT NOT NULL,
-        duration_ms INTEGER NOT NULL DEFAULT 0,
-        is_favorite INTEGER NOT NULL DEFAULT 0,
-        play_count INTEGER NOT NULL DEFAULT 0,
-        last_played_at INTEGER,
-        added_at INTEGER NOT NULL
-      );
-    ''');
-
-    _db!.execute('''
-      CREATE TABLE IF NOT EXISTS playlists (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        description TEXT,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-    ''');
-
-    _db!.execute('''
-      CREATE TABLE IF NOT EXISTS playlist_tracks (
-        playlist_id INTEGER NOT NULL,
-        track_path TEXT NOT NULL,
-        position INTEGER NOT NULL DEFAULT 0,
-        added_at INTEGER NOT NULL,
-        PRIMARY KEY (playlist_id, track_path),
-        FOREIGN KEY (playlist_id) REFERENCES playlists (id) ON DELETE CASCADE
-      );
-    ''');
-
-    _db!.execute('''
-      CREATE TABLE IF NOT EXISTS playback_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        track_path TEXT NOT NULL,
-        played_at INTEGER NOT NULL
-      );
-    ''');
-
-    _db!.execute('CREATE INDEX IF NOT EXISTS idx_tracks_favorite ON tracks(is_favorite);');
-    _db!.execute('CREATE INDEX IF NOT EXISTS idx_tracks_last_played ON tracks(last_played_at);');
-    _db!.execute('CREATE INDEX IF NOT EXISTS idx_history_played_at ON playback_history(played_at);');
   }
 
   // ── CONFIGURACIONES DE USUARIO (SETTINGS) ──────────────────────────────────
@@ -172,8 +88,28 @@ class DatabaseService extends ChangeNotifier {
     return _settings[key] ?? defaultValue;
   }
 
+  // Ajustes guardados antes de que `init()` abra la base: se conservan en
+  // memoria y se escriben al terminar la inicialización (antes se perdían).
+  final Map<String, String> _pendingSettings = {};
+
+  void _flushPendingSettings() {
+    if (_pendingSettings.isEmpty) return;
+    final pending = Map<String, String>.from(_pendingSettings);
+    _pendingSettings.clear();
+    pending.forEach(_persistSetting);
+  }
+
   void setSetting(String key, String value) {
-    if (_db == null) return;
+    _settings[key] = value;
+    if (_db == null) {
+      _pendingSettings[key] = value;
+      return;
+    }
+    _persistSetting(key, value);
+    notifyListeners();
+  }
+
+  void _persistSetting(String key, String value) {
     _settings[key] = value;
     try {
       _db!.execute('''
@@ -181,7 +117,6 @@ class DatabaseService extends ChangeNotifier {
         VALUES (?, ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value;
       ''', [key, value]);
-      notifyListeners();
     } catch (e) {
       debugPrint('[DatabaseService] Error al guardar setting $key: $e');
     }
@@ -190,11 +125,7 @@ class DatabaseService extends ChangeNotifier {
   // ── TRACKS & CACHE ────────────────────────────────────────────────────────
 
   /// Carga todas las pistas registradas en la base de datos
-  List<Map<String, dynamic>> getAllTracksRaw() {
-    if (_db == null) return [];
-    final ResultSet results = _db!.select('SELECT * FROM tracks ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE;');
-    return results.map((row) => Map<String, dynamic>.from(row)).toList();
-  }
+  List<Map<String, dynamic>> getAllTracksRaw() => _tracks?.getAllRaw() ?? [];
 
   /// Inserta o actualiza una pista preservando el estado de favorito y contador de reproducciones
   void upsertTrackRaw({
@@ -204,70 +135,62 @@ class DatabaseService extends ChangeNotifier {
     required String album,
     required int durationMs,
   }) {
-    if (_db == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _db!.execute('''
-      INSERT INTO tracks (path, title, artist, album, duration_ms, is_favorite, play_count, added_at)
-      VALUES (?, ?, ?, ?, ?, 0, 0, ?)
-      ON CONFLICT(path) DO UPDATE SET
-        title = excluded.title,
-        artist = excluded.artist,
-        album = excluded.album,
-        duration_ms = excluded.duration_ms;
-    ''', [path, title, artist, album, durationMs, now]);
+    _tracks?.upsert(
+      path: path,
+      title: title,
+      artist: artist,
+      album: album,
+      durationMs: durationMs,
+    );
   }
 
   /// Insercion por lotes en una sola transaccion
   void upsertBatchTracksRaw(List<Map<String, dynamic>> trackMaps) {
-    if (_db == null || trackMaps.isEmpty) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    if (trackMaps.isEmpty) return;
+    _tracks?.upsertBatch(trackMaps);
+  }
 
-    _db!.execute('BEGIN TRANSACTION;');
-    try {
-      final stmt = _db!.prepare('''
-        INSERT INTO tracks (path, title, artist, album, duration_ms, is_favorite, play_count, added_at)
-        VALUES (?, ?, ?, ?, ?, 0, 0, ?)
-        ON CONFLICT(path) DO UPDATE SET
-          title = excluded.title,
-          artist = excluded.artist,
-          album = excluded.album,
-          duration_ms = excluded.duration_ms;
-      ''');
-
-      for (final m in trackMaps) {
-        stmt.execute([
-          m['path'],
-          m['title'],
-          m['artist'],
-          m['album'],
-          m['duration_ms'] ?? 0,
-          now,
-        ]);
-      }
-      stmt.dispose();
-      _db!.execute('COMMIT;');
-    } catch (e) {
-      _db!.execute('ROLLBACK;');
-      debugPrint('[DatabaseService] Error en upsertBatchTracksRaw: $e');
+  /// Actualiza la ruta remota de una pista (ej: youtube:id) a la ruta física descargada
+  void updateTrackLocalPath({
+    required String oldRemotePath,
+    required String newLocalPath,
+    int? durationMs,
+    String? title,
+    String? artist,
+    String? album,
+  }) {
+    final tracks = _tracks;
+    if (tracks == null) return;
+    final ok = tracks.updateLocalPath(
+      oldRemotePath: oldRemotePath,
+      newLocalPath: newLocalPath,
+      durationMs: durationMs,
+      title: title,
+      artist: artist,
+      album: album,
+    );
+    if (ok) {
+      // La ruta cambió: favoritos y playlists deben reflejar la nueva ruta.
+      _loadFavorites();
+      _loadPlaylists();
+      notifyListeners();
     }
   }
 
   // ── FAVORITOS ──────────────────────────────────────────────────────────────
 
   void _loadFavorites() {
-    if (_db == null) return;
-    final rows = _db!.select('SELECT path FROM tracks WHERE is_favorite = 1;');
-    _favoritePaths = rows.map((r) => r['path'] as String).toSet();
+    final tracks = _tracks;
+    if (tracks == null) return;
+    _favoritePaths = tracks.loadFavoritePaths();
   }
 
   bool isFavorite(String path) => _favoritePaths.contains(path);
 
   void setFavorite(String path, bool isFav) {
-    if (_db == null) return;
-    _db!.execute(
-      'UPDATE tracks SET is_favorite = ? WHERE path = ?;',
-      [isFav ? 1 : 0, path],
-    );
+    final tracks = _tracks;
+    if (tracks == null) return;
+    tracks.setFavorite(path, isFav);
 
     if (isFav) {
       _favoritePaths.add(path);
@@ -283,78 +206,33 @@ class DatabaseService extends ChangeNotifier {
     return nextState;
   }
 
-  List<String> getFavoriteTrackPaths() {
-    if (_db == null) return [];
-    final rows = _db!.select('SELECT path FROM tracks WHERE is_favorite = 1 ORDER BY title COLLATE NOCASE;');
-    return rows.map((r) => r['path'] as String).toList();
-  }
+  List<String> getFavoriteTrackPaths() => _tracks?.favoritePathsOrdered() ?? [];
 
   // ── HISTORIAL Y REPRODUCCIONES RECIENTES ───────────────────────────────────
 
   void recordPlayback(String path) {
-    if (_db == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    _db!.execute('''
-      UPDATE tracks
-      SET play_count = play_count + 1, last_played_at = ?
-      WHERE path = ?;
-    ''', [now, path]);
-
-    _db!.execute('''
-      INSERT INTO playback_history (track_path, played_at)
-      VALUES (?, ?);
-    ''', [path, now]);
-
+    final tracks = _tracks;
+    if (tracks == null) return;
+    tracks.recordPlayback(path);
     notifyListeners();
   }
 
-  List<String> getRecentlyPlayedPaths({int limit = 50}) {
-    if (_db == null) return [];
-    final rows = _db!.select('''
-      SELECT path FROM tracks
-      WHERE last_played_at IS NOT NULL
-      ORDER BY last_played_at DESC
-      LIMIT ?;
-    ''', [limit]);
-    return rows.map((r) => r['path'] as String).toList();
-  }
+  List<String> getRecentlyPlayedPaths({int limit = 50}) =>
+      _tracks?.recentlyPlayedPaths(limit) ?? [];
 
   // ── PLAYLISTS ─────────────────────────────────────────────────────────────
 
   void _loadPlaylists() {
-    if (_db == null) return;
-    final rows = _db!.select('''
-      SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
-             COUNT(pt.track_path) AS track_count
-      FROM playlists p
-      LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
-      GROUP BY p.id
-      ORDER BY p.name COLLATE NOCASE ASC;
-    ''');
-
-    _playlists = rows.map((r) {
-      return PlaylistModel(
-        id: r['id'] as int,
-        name: r['name'] as String,
-        description: r['description'] as String?,
-        createdAt: r['created_at'] as int,
-        updatedAt: r['updated_at'] as int,
-        trackCount: r['track_count'] as int,
-      );
-    }).toList();
+    final lists = _lists;
+    if (lists == null) return;
+    _playlists = lists.loadAll();
   }
 
   PlaylistModel? createPlaylist(String name, [String? description]) {
-    if (_db == null || name.trim().isEmpty) return null;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final lists = _lists;
+    if (lists == null || name.trim().isEmpty) return null;
 
-    _db!.execute('''
-      INSERT INTO playlists (name, description, created_at, updated_at)
-      VALUES (?, ?, ?, ?);
-    ''', [name.trim(), description?.trim(), now, now]);
-
-    final id = _db!.lastInsertRowId;
+    final id = lists.create(name, description);
     _loadPlaylists();
     notifyListeners();
 
@@ -362,91 +240,86 @@ class DatabaseService extends ChangeNotifier {
   }
 
   void renamePlaylist(int id, String newName, [String? newDesc]) {
-    if (_db == null || newName.trim().isEmpty) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final lists = _lists;
+    if (lists == null || newName.trim().isEmpty) return;
 
-    _db!.execute('''
-      UPDATE playlists
-      SET name = ?, description = ?, updated_at = ?
-      WHERE id = ?;
-    ''', [newName.trim(), newDesc?.trim(), now, id]);
-
+    lists.rename(id, newName, newDesc);
     _loadPlaylists();
     notifyListeners();
   }
 
   void deletePlaylist(int id) {
-    if (_db == null) return;
-    _db!.execute('DELETE FROM playlists WHERE id = ?;', [id]);
+    final lists = _lists;
+    if (lists == null) return;
+    lists.delete(id);
     _loadPlaylists();
     notifyListeners();
   }
 
   bool addTrackToPlaylist(int playlistId, String trackPath) {
-    if (_db == null) return false;
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    try {
-      // Obtener posicion actual maxima
-      final maxPosRow = _db!.select(
-        'SELECT COALESCE(MAX(position), -1) AS max_pos FROM playlist_tracks WHERE playlist_id = ?;',
-        [playlistId],
-      );
-      final nextPos = (maxPosRow.first['max_pos'] as int) + 1;
-
-      _db!.execute('''
-        INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_path, position, added_at)
-        VALUES (?, ?, ?, ?);
-      ''', [playlistId, trackPath, nextPos, now]);
-
-      _db!.execute(
-        'UPDATE playlists SET updated_at = ? WHERE id = ?;',
-        [now, playlistId],
-      );
-
-      _loadPlaylists();
-      notifyListeners();
-      return true;
-    } catch (e) {
-      debugPrint('[DatabaseService] Error al agregar track a playlist: $e');
-      return false;
-    }
+    final lists = _lists;
+    if (lists == null) return false;
+    if (!lists.addTrack(playlistId, trackPath)) return false;
+    _loadPlaylists();
+    notifyListeners();
+    return true;
   }
 
   void removeTrackFromPlaylist(int playlistId, String trackPath) {
-    if (_db == null) return;
-    _db!.execute('''
-      DELETE FROM playlist_tracks
-      WHERE playlist_id = ? AND track_path = ?;
-    ''', [playlistId, trackPath]);
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _db!.execute(
-      'UPDATE playlists SET updated_at = ? WHERE id = ?;',
-      [now, playlistId],
-    );
-
+    final lists = _lists;
+    if (lists == null) return;
+    lists.removeTrack(playlistId, trackPath);
     _loadPlaylists();
     notifyListeners();
   }
 
-  List<String> getPlaylistTrackPaths(int playlistId) {
-    if (_db == null) return [];
-    final rows = _db!.select('''
-      SELECT track_path FROM playlist_tracks
-      WHERE playlist_id = ?
-      ORDER BY position ASC, added_at ASC;
-    ''', [playlistId]);
-    return rows.map((r) => r['track_path'] as String).toList();
+  List<String> getPlaylistTrackPaths(int playlistId) =>
+      _lists?.trackPaths(playlistId) ?? [];
+
+  bool isTrackInPlaylist(int playlistId, String trackPath) =>
+      _lists?.containsTrack(playlistId, trackPath) ?? false;
+
+  /// Busca si una playlist ya ha sido importada previamente mediante su URL de origen
+  PlaylistModel? findPlaylistBySourceUrl(String sourceUrl) {
+    final lists = _lists;
+    if (lists == null || sourceUrl.trim().isEmpty) return null;
+    final id = lists.findIdBySourceUrl(sourceUrl.trim());
+    if (id == null) return null;
+    for (final p in _playlists) {
+      if (p.id == id) return p;
+    }
+    return null;
   }
 
-  bool isTrackInPlaylist(int playlistId, String trackPath) {
-    if (_db == null) return false;
-    final rows = _db!.select(
-      'SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_path = ? LIMIT 1;',
-      [playlistId, trackPath],
+  /// Obtiene los datos de pistas para una playlist desde SQLite (soporta pistas locales y remotas)
+  List<Map<String, dynamic>> getTracksForPlaylistRaw(int playlistId) =>
+      _lists?.tracksRaw(playlistId) ?? [];
+
+  /// Importa atómicamente una lista de reproducción desde YouTube / YouTube Music
+  PlaylistModel? importYouTubePlaylist({
+    required String name,
+    required String sourceUrl,
+    String? description,
+    required List<Map<String, dynamic>> tracks,
+  }) {
+    final lists = _lists;
+    if (lists == null || name.trim().isEmpty) return null;
+    final fullDesc = description != null && description.trim().isNotEmpty
+        ? '${description.trim()}\nFuente: $sourceUrl'
+        : 'Fuente: $sourceUrl';
+
+    final playlistId = lists.importYouTube(
+      name: name.trim(),
+      fullDescription: fullDesc,
+      tracks: tracks,
     );
-    return rows.isNotEmpty;
+    _loadPlaylists();
+    notifyListeners();
+
+    for (final p in _playlists) {
+      if (p.id == playlistId) return p;
+    }
+    return null;
   }
 
   @override

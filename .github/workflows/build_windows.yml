@@ -1,19 +1,54 @@
-name: Compilar Titofy para Windows (.exe)
+name: Compilar Titofy para Windows (.exe — Flutter + Rust Vulkan)
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master, '2.3', '2.*' ]
+    branches: [ main, master, '3.*' ]
     tags: [ 'v*' ]
 
 jobs:
   build-windows:
-    name: Build Titofy Windows Installer
+    name: Build Titofy Windows Installer (Rust Vulkan)
     runs-on: windows-latest
 
     steps:
       - name: Clonar repositorio
         uses: actions/checkout@v4
+
+      - name: Configurar Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Instalar Vulkan SDK oficial (headers + glslc)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe"
+          $proc = Start-Process -Wait -PassThru -FilePath $installer -ArgumentList "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          if ($proc.ExitCode -ne 0) {
+            throw "Error instalando Vulkan SDK (exit code $($proc.ExitCode))"
+          }
+          Remove-Item -Force $installer
+          $vkDir = (Get-ChildItem -Directory "C:\VulkanSDK" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          if (-not $vkDir) {
+            throw "No se encontró instalación de Vulkan SDK en C:\VulkanSDK"
+          }
+          "VULKAN_SDK=$vkDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$vkDir\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          & "$vkDir\Bin\glslc.exe" --version
+
+      - name: Compilar motor nativo Rust (titofy_ffi.dll con Vulkan)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cd rust
+          cargo build --release -p titofy-ffi --features vulkan
+          if (!(Test-Path "target\release\titofy_ffi.dll")) {
+            throw "Error crítico: Cargo no generó target\release\titofy_ffi.dll"
+          }
 
       - name: Configurar Flutter
         uses: subosito/flutter-action@v2
@@ -29,53 +64,35 @@ jobs:
       - name: Compilar Release de Flutter para Windows
         run: |
           cd desktop
-          flutter build windows --release
+          flutter build windows --release --build-name=3.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.0.${{ github.run_number }}
 
-      - name: Configurar Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Compilar Backend FastAPI a Ejecutable Windows (api_server.exe)
+      - name: Incluir binario standalone yt-dlp.exe (sin Python)
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python -m pip install --upgrade pip
-          pip install fastapi "uvicorn[standard]" requests mutagen rapidfuzz pyyaml pydantic pyinstaller faster-whisper huggingface-hub
-          cd backend
-          python -m PyInstaller --noconfirm --onefile --console --name api_server `
-            --hidden-import uvicorn.logging `
-            --hidden-import uvicorn.loops.auto `
-            --hidden-import uvicorn.loops.asyncio `
-            --hidden-import uvicorn.protocols.http.auto `
-            --hidden-import uvicorn.protocols.http.h11_impl `
-            --hidden-import uvicorn.protocols.websockets.auto `
-            --hidden-import uvicorn.lifespan.on `
-            --hidden-import uvicorn.lifespan.off `
-            --hidden-import faster_whisper `
-            --collect-all lyrics `
-            --collect-all postprocess `
-            --collect-all whisper_engine `
-            --collect-all faster_whisper `
-            --collect-all ctranslate2 `
-            --add-data "config.yaml;." `
-            api_server.py
-          if (!(Test-Path "dist\api_server.exe")) {
-            throw "Error critico: PyInstaller no genero dist\api_server.exe"
+          $target = "desktop\build\windows\x64\runner\Release\bin"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "$target\yt-dlp.exe"
+          if (!(Test-Path "$target\yt-dlp.exe")) {
+            throw "Error crítico: no se pudo descargar yt-dlp.exe"
           }
-          New-Item -ItemType Directory -Force -Path ..\desktop\build\windows\x64\runner\Release\backend | Out-Null
-          Copy-Item dist\api_server.exe -Destination ..\desktop\build\windows\x64\runner\Release\backend\ -Force
-          Copy-Item config.yaml -Destination ..\desktop\build\windows\x64\runner\Release\backend\ -Force
 
       - name: Instalar Inno Setup
         run: choco install innosetup -y
 
-      - name: Compilar instalador Titofy-Setup-v1.0.13.exe
+      - name: Compilar instalador Titofy-Setup-v3.0.${{ github.run_number }}.exe
+        shell: pwsh
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" INSTALADORES\windows\titofy_setup.iss
+          $ver = "3.0.${{ github.run_number }}"
+          $infoFile = "INSTALADORES\windows\info_instalacion.txt"
+          if (Test-Path $infoFile) {
+            (Get-Content $infoFile -Raw -Encoding UTF8) -replace 'BIENVENIDO A TITOFY DESKTOP( v[\d\.]*)?', "BIENVENIDO A TITOFY DESKTOP v$ver" | Set-Content $infoFile -Encoding UTF8
+          }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="$ver" /DOutputBaseFilename="Titofy-Setup-v$ver" INSTALADORES\windows\titofy_setup.iss
 
       - name: Subir Instalador como Artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: Titofy-Setup-v1.0.13
-          path: INSTALADORES/windows/Titofy-Setup-v1.0.13.exe
+          name: Titofy-Setup-v3.0.${{ github.run_number }}
+          path: INSTALADORES/windows/Titofy-Setup-v3.0.${{ github.run_number }}.exe
           if-no-files-found: error

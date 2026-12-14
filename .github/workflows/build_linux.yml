@@ -1,0 +1,57 @@
+name: Compilar Titofy para Linux (.tar.gz — Flutter + Rust Vulkan)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, '3.*' ]
+    tags: [ 'v*' ]
+
+jobs:
+  build-linux:
+    name: Build Titofy Linux Bundle (Rust Vulkan)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias del sistema (GTK, MPV, Vulkan + glslc)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev mpv libvulkan-dev glslc
+
+      - name: Configurar Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Compilar motor nativo Rust (libtitofy_ffi.so con Vulkan)
+        run: |
+          cd rust
+          cargo build --release -p titofy-ffi --features vulkan
+          ls -lh target/release/libtitofy_ffi.so
+
+      - name: Configurar Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Compilar Release de Flutter para Linux
+        run: |
+          cd desktop
+          flutter pub get
+          flutter build linux --release --build-name=3.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.0.${{ github.run_number }}
+
+      - name: Empaquetar bundle Linux (.tar.gz)
+        run: |
+          mkdir -p dist/titofy-linux-x64/bin
+          cp -r desktop/build/linux/x64/release/bundle/* dist/titofy-linux-x64/
+          curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o dist/titofy-linux-x64/bin/yt-dlp
+          chmod +x dist/titofy-linux-x64/bin/yt-dlp
+          tar -czf Titofy-Linux-v3.0.${{ github.run_number }}-x64.tar.gz -C dist titofy-linux-x64
+
+      - name: Subir Artefacto Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: Titofy-Linux-v3.0.${{ github.run_number }}-x64
+          path: Titofy-Linux-v3.0.${{ github.run_number }}-x64.tar.gz
+          if-no-files-found: error
