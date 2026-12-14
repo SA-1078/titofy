@@ -34,7 +34,7 @@ jobs:
         run: |
           cd desktop
           flutter pub get
-          flutter build macos --release --build-name=3.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.0.${{ github.run_number }}
+          flutter build macos --release --build-name=3.2.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.2.${{ github.run_number }}
 
       - name: Incrustar libtitofy_ffi.dylib y yt-dlp en Titofy.app
         run: |
@@ -47,11 +47,14 @@ jobs:
           install_name_tool -id "@rpath/libtitofy_ffi.dylib" "$APP_DIR/Contents/Frameworks/libtitofy_ffi.dylib"
           curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o "$APP_DIR/Contents/MacOS/bin/yt-dlp"
           chmod +x "$APP_DIR/Contents/MacOS/bin/yt-dlp"
-          hdiutil create -volname "Titofy v3.0.${{ github.run_number }}" -srcfolder "$APP_DIR" -ov -format UDZO "Titofy-macOS-v3.0.${{ github.run_number }}.dmg"
+          mkdir -p "$APP_DIR/Contents/backend"
+          tar --exclude=.venv --exclude=__pycache__ --exclude=logs --exclude=lrc -cf - -C backend . | tar -xf - -C "$APP_DIR/Contents/backend"
+          chmod +x "$APP_DIR/Contents/backend/instalar_ia.sh"
+          hdiutil create -volname "Titofy v3.2.${{ github.run_number }}" -srcfolder "$APP_DIR" -ov -format UDZO "Titofy-macOS-v3.2.${{ github.run_number }}.dmg"
 
       - name: Subir Artefacto macOS
         uses: actions/upload-artifact@v4
         with:
-          name: Titofy-macOS-v3.0.${{ github.run_number }}
-          path: Titofy-macOS-v3.0.${{ github.run_number }}.dmg
+          name: Titofy-macOS-v3.2.${{ github.run_number }}
+          path: Titofy-macOS-v3.2.${{ github.run_number }}.dmg
           if-no-files-found: error

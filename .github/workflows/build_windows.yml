@@ -43,11 +43,19 @@ jobs:
       - name: Compilar motor nativo Rust (titofy_ffi.dll con Vulkan)
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          cd rust
-          cargo build --release -p titofy-ffi --features vulkan
-          if (!(Test-Path "target\release\titofy_ffi.dll")) {
-            throw "Error crítico: Cargo no generó target\release\titofy_ffi.dll"
+          # `cargo` es un ejecutable nativo: un fallo suyo no detiene pwsh. Se captura su salida
+          # y, si no aparece la DLL, se publica el motivo real como anotaciones del job.
+          $ErrorActionPreference = "Continue"
+          Push-Location rust
+          cargo build --release -p titofy-ffi --features vulkan 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\cargo-build.log"
+          $cargoExit = $LASTEXITCODE
+          Pop-Location
+          if (($cargoExit -ne 0) -or !(Test-Path "rust\target\release\titofy_ffi.dll")) {
+            $log = Get-Content "$env:RUNNER_TEMP\cargo-build.log"
+            $log | Select-String -Pattern "error|failed|could not|not found|CMake Error" -CaseSensitive:$false |
+              Select-Object -First 6 | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            $log | Select-Object -Last 4 | ForEach-Object { Write-Host "::error::[cola] $($_.Trim())" }
+            throw "Error crítico: cargo terminó con código $cargoExit y no generó titofy_ffi.dll"
           }
 
       - name: Configurar Flutter
@@ -64,7 +72,53 @@ jobs:
       - name: Compilar Release de Flutter para Windows
         run: |
           cd desktop
-          flutter build windows --release --build-name=3.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.0.${{ github.run_number }}
+          flutter build windows --release --build-name=3.2.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.2.${{ github.run_number }}
+
+      - name: Configurar Python 3.12 (solo para empaquetar dependencias de IA)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Empaquetar motor de IA Python autocontenido (intérprete embebido + faster-whisper)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rel = "desktop\build\windows\x64\runner\Release"
+          $be = "$rel\backend"
+          New-Item -ItemType Directory -Force -Path $be | Out-Null
+          # Código del backend (sin entornos, cachés ni datos locales)
+          robocopy backend $be /E /XD .venv __pycache__ logs lrc .ruff_cache python site-packages /XF *.pyc | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy del backend falló ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+          # Intérprete embebido (no requiere que el usuario tenga Python)
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile "$env:RUNNER_TEMP\pyembed.zip"
+          Expand-Archive "$env:RUNNER_TEMP\pyembed.zip" -DestinationPath "$be\python" -Force
+          @("python312.zip", ".", "..", "../site-packages", "import site") | Set-Content "$be\python\python312._pth" -Encoding ascii
+          # Paquetes (ruedas win_amd64 cp312, solo CPU; la GPU de Windows usa el motor Rust Vulkan)
+          python -m pip install --quiet --target "$be\site-packages" --only-binary=:all: -r backend\requirements-ai.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip no pudo instalar requirements-ai.txt" }
+
+      - name: Prueba de humo del motor Python empaquetado
+        shell: pwsh
+        run: |
+          $be = (Resolve-Path "desktop\build\windows\x64\runner\Release\backend").Path
+          $env:TITOFY_SERVER_TOKEN = "ci-smoke"
+          $p = Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory $be -FilePath "$be\python\python.exe" `
+                 -ArgumentList "api_server.py" -RedirectStandardOutput "$env:RUNNER_TEMP\py.out" -RedirectStandardError "$env:RUNNER_TEMP\py.err"
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            try { $ok = (Invoke-RestMethod "http://127.0.0.1:8642/health").status -eq "ok" } catch { }
+          }
+          if ($ok) {
+            try { Invoke-RestMethod "http://127.0.0.1:8642/models" | Out-Null; throw "/models aceptó una petición sin token" } catch { if ($_.Exception.Message -like "*aceptó*") { throw } }
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) {
+            Get-Content "$env:RUNNER_TEMP\py.err", "$env:RUNNER_TEMP\py.out" -ErrorAction SilentlyContinue |
+              Select-Object -Last 8 | ForEach-Object { Write-Host "::error::[py] $($_.Trim())" }
+            throw "El motor Python empaquetado no arrancó"
+          }
 
       - name: Incluir binario standalone yt-dlp.exe (sin Python)
         shell: pwsh
@@ -80,10 +134,10 @@ jobs:
       - name: Instalar Inno Setup
         run: choco install innosetup -y
 
-      - name: Compilar instalador Titofy-Setup-v3.0.${{ github.run_number }}.exe
+      - name: Compilar instalador Titofy-Setup-v3.2.${{ github.run_number }}.exe
         shell: pwsh
         run: |
-          $ver = "3.0.${{ github.run_number }}"
+          $ver = "3.2.${{ github.run_number }}"
           $infoFile = "INSTALADORES\windows\info_instalacion.txt"
           if (Test-Path $infoFile) {
             (Get-Content $infoFile -Raw -Encoding UTF8) -replace 'BIENVENIDO A TITOFY DESKTOP( v[\d\.]*)?', "BIENVENIDO A TITOFY DESKTOP v$ver" | Set-Content $infoFile -Encoding UTF8
@@ -93,6 +147,6 @@ jobs:
       - name: Subir Instalador como Artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: Titofy-Setup-v3.0.${{ github.run_number }}
-          path: INSTALADORES/windows/Titofy-Setup-v3.0.${{ github.run_number }}.exe
+          name: Titofy-Setup-v3.2.${{ github.run_number }}
+          path: INSTALADORES/windows/Titofy-Setup-v3.2.${{ github.run_number }}.exe
           if-no-files-found: error

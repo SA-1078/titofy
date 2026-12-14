@@ -52,13 +52,20 @@ class PythonAiEngine {
     return null;
   }
 
+  /// Intérprete de Python: `TITOFY_PYTHON`, el embebido del instalador de Windows
+  /// (`backend/python/python.exe`, con sus paquetes en `backend/site-packages`) o `backend/.venv`.
   static File? _venvPython(Directory backend) {
     final override = Platform.environment['TITOFY_PYTHON'];
     if (override != null && File(override).existsSync()) return File(override);
     final sep = Platform.pathSeparator;
-    final rel = Platform.isWindows ? '.venv${sep}Scripts${sep}python.exe' : '.venv${sep}bin${sep}python';
-    final f = File('${backend.path}$sep$rel');
-    return f.existsSync() ? f : null;
+    final candidates = Platform.isWindows
+        ? ['python${sep}python.exe', '.venv${sep}Scripts${sep}python.exe']
+        : ['.venv${sep}bin${sep}python'];
+    for (final rel in candidates) {
+      final f = File('${backend.path}$sep$rel');
+      if (f.existsSync()) return f;
+    }
+    return null;
   }
 
   Future<bool> _healthy() async {
@@ -76,7 +83,7 @@ class PythonAiEngine {
     final backend = findBackendDir();
     final python = backend == null ? null : _venvPython(backend);
     if (backend == null || python == null) {
-      debugPrint('[PythonAI] Sin backend/.venv: se usa solo el motor Rust.');
+      debugPrint('[PythonAI] Sin intérprete Python (backend/.venv o backend/python): se usa solo el motor Rust.');
       return false;
     }
     try {

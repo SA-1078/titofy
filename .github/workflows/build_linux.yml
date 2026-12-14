@@ -39,7 +39,7 @@ jobs:
         run: |
           cd desktop
           flutter pub get
-          flutter build linux --release --build-name=3.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.0.${{ github.run_number }}
+          flutter build linux --release --build-name=3.2.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=3.2.${{ github.run_number }}
 
       - name: Empaquetar bundle Linux (.tar.gz)
         run: |
@@ -47,11 +47,15 @@ jobs:
           cp -r desktop/build/linux/x64/release/bundle/* dist/titofy-linux-x64/
           curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o dist/titofy-linux-x64/bin/yt-dlp
           chmod +x dist/titofy-linux-x64/bin/yt-dlp
-          tar -czf Titofy-Linux-v3.0.${{ github.run_number }}-x64.tar.gz -C dist titofy-linux-x64
+          # Motor de IA Python (sin .venv: el usuario ejecuta backend/instalar_ia.sh una vez)
+          mkdir -p dist/titofy-linux-x64/backend
+          tar --exclude=.venv --exclude=__pycache__ --exclude=logs --exclude=lrc -cf - -C backend . | tar -xf - -C dist/titofy-linux-x64/backend
+          chmod +x dist/titofy-linux-x64/backend/instalar_ia.sh
+          tar -czf Titofy-Linux-v3.2.${{ github.run_number }}-x64.tar.gz -C dist titofy-linux-x64
 
       - name: Subir Artefacto Linux
         uses: actions/upload-artifact@v4
         with:
-          name: Titofy-Linux-v3.0.${{ github.run_number }}-x64
-          path: Titofy-Linux-v3.0.${{ github.run_number }}-x64.tar.gz
+          name: Titofy-Linux-v3.2.${{ github.run_number }}-x64
+          path: Titofy-Linux-v3.2.${{ github.run_number }}-x64.tar.gz
           if-no-files-found: error

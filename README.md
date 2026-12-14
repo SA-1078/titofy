@@ -106,6 +106,12 @@ titofy/
    ```
    > El motor Python en Windows no se ha probado en la 3.2; el flujo de Linux sí.
 
+### Sin compilar: descargar el paquete ya hecho
+Cada subida a GitHub genera los paquetes en la pestaña *Actions* → ejecución más reciente → *Artifacts*:
+- **Windows:** `Titofy-Setup-vX.exe`, instalador con el motor de IA Python **incluido** (no necesitas instalar Python). La IA va por CPU; la GPU se usa con el motor Rust.
+- **Linux:** `Titofy-Linux-vX-x64.tar.gz`. Descomprime, ejecuta `backend/instalar_ia.sh` una vez (necesita `python3 python3-venv`) y abre `desktop`.
+- **macOS:** `Titofy-macOS-vX.dmg`; para la IA Python ejecuta `Titofy.app/Contents/backend/instalar_ia.sh` una vez.
+
 ### ¿Algo no funciona?
 | Síntoma | Solución |
 | :--- | :--- |
