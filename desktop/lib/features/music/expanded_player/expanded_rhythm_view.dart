@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
@@ -32,8 +33,8 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   late final RhythmVisualizerController _rhythmController;
+  ui.FragmentShader? _neonShader;
   Duration _lastTick = Duration.zero;
-  bool _lastPlaying = false;
   String? _analysisTrackPath;
   final bool _showFloatingLyrics = true;
 
@@ -41,6 +42,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
   void initState() {
     super.initState();
     _rhythmController = RhythmVisualizerController();
+    _loadNeonShader();
 
     // Cargar estilo preferido desde SQLite
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -68,7 +70,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
           _analysisTrackPath = trackPath;
           widget.player.prepareAudioBeatProfile();
         }
-        if (playing || _lastPlaying) {
+        if (playing || !_rhythmController.isIdleSettled) {
           _rhythmController.updateFrame(
             playing,
             dt.clamp(0.001, 0.05),
@@ -77,15 +79,29 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
             audioProfile: widget.player.audioBeatProfile,
           );
         }
-        _lastPlaying = playing;
       }
       _lastTick = elapsed;
     })..start();
   }
 
+  Future<void> _loadNeonShader() async {
+    try {
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/rhythm_neon.frag',
+      );
+      if (!mounted) return;
+      setState(() {
+        _neonShader = program.fragmentShader();
+      });
+    } catch (_) {
+      // Fallback automático al painter de Canvas si el entorno no soporta FragmentProgram.
+    }
+  }
+
   @override
   void dispose() {
     _ticker.dispose();
+    _neonShader?.dispose();
     _rhythmController.dispose();
     super.dispose();
   }
@@ -115,7 +131,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
           shape: BoxShape.circle,
           gradient: c.primaryGradient,
           boxShadow: [
-            BoxShadow(color: c.primary.withOpacity(0.55), blurRadius: 30),
+            BoxShadow(color: c.primary.withValues(alpha: 0.55), blurRadius: 30),
           ],
         ),
         clipBehavior: Clip.antiAlias,
@@ -143,6 +159,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
                       value: _rhythmController,
                       primaryColor: c.primary,
                       isDark: isDark,
+                      shader: _neonShader,
                     ),
                     size: Size.infinite,
                   )
@@ -190,7 +207,7 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(
-              color: c.surface.withOpacity(0.92),
+              color: c.surface.withValues(alpha: 0.90),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: c.glassBorder),
             ),
@@ -232,41 +249,74 @@ class _ExpandedRhythmViewState extends State<ExpandedRhythmView>
           ),
         ),
 
-        // ── 4. Letra Flotante Activa (Parte Inferior Central) ────────────────
-        if (_showFloatingLyrics && lyrics.currentLine != null)
+        // ── 4. Letra Flotante Activa (Zona inferior limpia bajo el espejo) ──
+        if (_showFloatingLyrics)
           Positioned(
-            bottom: 30,
-            left: 40,
-            right: 40,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: c.surface.withOpacity(0.92),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: c.primary.withOpacity(0.4)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: c.primary.withOpacity(0.25),
-                      blurRadius: 20,
+            bottom: 24,
+            left: 48,
+            right: 48,
+            child: ListenableBuilder(
+              listenable: lyrics,
+              builder: (context, _) {
+                final line = lyrics.currentLine;
+                if (line == null) return const SizedBox.shrink();
+                return Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, 0.14),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      ),
                     ),
-                  ],
-                ),
-                child: Text(
-                  lyrics.currentLine!.text,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: c.textPrimary,
+                    child: Container(
+                      key: ValueKey<String>(line.text),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 26,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.surface.withValues(
+                          alpha: isDark ? 0.78 : 0.88,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: c.primary.withValues(
+                            alpha: isDark ? 0.35 : 0.25,
+                          ),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: c.primary.withValues(
+                              alpha: isDark ? 0.22 : 0.12,
+                            ),
+                            blurRadius: 24,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        line.text,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.15,
+                          color: c.textPrimary,
+                        ),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+                );
+              },
             ),
           ),
       ],

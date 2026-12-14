@@ -6,8 +6,6 @@ enum VisualizerMode {
   rhythm,       // Modo 2: Modo Ritmo (Barras Simétricas & Onda Radial 360°)
   hybrid,       // Modo 3: Espectro Neón con Letra Flotante Activa
   lyricsOnly,   // Modo 4: Karaoke Moderno
-  cliSpectrum,  // Modo 5: Espectro Terminal ASCII
-  cliClassic,   // Modo 6: Letras Consola
 }
 
 enum VisualizerTheme {

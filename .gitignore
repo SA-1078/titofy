@@ -74,3 +74,10 @@ screenshots_evidecia_test_dev/
 
 contexto_handoff_windows.md
 desktop/instalar_vs.bat
+
+# Rust Cargo build artifacts
+rust/target/
+**/target/
+
+# Excepción: fixtures de pruebas unitarias de Rust
+!rust/crates/titofy-core/tests/fixtures/*.lrc

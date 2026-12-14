@@ -106,6 +106,15 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+# Bundlear motor nativo Rust (libtitofy_ffi.so) dentro de bundle/lib/ ($ORIGIN/lib)
+set(TITOFY_FFI_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/release/libtitofy_ffi.so")
+set(TITOFY_FFI_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/debug/libtitofy_ffi.so")
+if(EXISTS "${TITOFY_FFI_RELEASE}")
+  install(FILES "${TITOFY_FFI_RELEASE}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+elseif(EXISTS "${TITOFY_FFI_DEBUG}")
+  install(FILES "${TITOFY_FFI_DEBUG}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

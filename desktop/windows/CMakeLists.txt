@@ -87,6 +87,15 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Bundlear motor nativo Rust (titofy_ffi.dll) junto al ejecutable
+set(TITOFY_FFI_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/release/titofy_ffi.dll")
+set(TITOFY_FFI_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/debug/titofy_ffi.dll")
+if(EXISTS "${TITOFY_FFI_RELEASE}")
+  install(FILES "${TITOFY_FFI_RELEASE}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+elseif(EXISTS "${TITOFY_FFI_DEBUG}")
+  install(FILES "${TITOFY_FFI_DEBUG}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

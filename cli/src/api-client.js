@@ -117,22 +117,20 @@ class LyricSyncAPI {
     if (await this.isRunning()) return true;
 
     try {
-      const { resolvePython } = require("./python-resolver");
+      const { resolveTitofyServer } = require("./rust-engine-resolver");
       const { SYSTEM_ENV, getLyricsConfig } = require("./config");
       const cfg = getLyricsConfig();
       if (!cfg.auto_start_api) return false;
 
-      const pythonBin = resolvePython(SYSTEM_ENV);
-      if (!pythonBin) return false;
+      const serverBin = resolveTitofyServer(SYSTEM_ENV);
+      if (!serverBin) return false;
 
-      const backendDir = path.join(__dirname, "..", "..", "backend");
-      const serverScript = path.join(backendDir, "api_server.py");
-
+      const lrcDir = path.join(__dirname, "..", "lrc");
       const { spawn } = require("child_process");
-      const proc = spawn(pythonBin, [serverScript], {
+      const proc = spawn(serverBin, ["serve", "--host", this.host, "--port", String(this.port), "--lrc-dir", lrcDir], {
         detached: process.platform !== "win32",
         stdio: "ignore",
-        cwd: backendDir,
+        cwd: path.join(__dirname, ".."),
         env: SYSTEM_ENV,
       });
 

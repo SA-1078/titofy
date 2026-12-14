@@ -47,8 +47,8 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
     final playerPosition = context.read<PlayerService>().position;
 
     setState(() {
-      _step = 'Paso 1/3: Verificando conexión con el motor de IA...';
-      _detail = 'Comprobando FastAPI en localhost:8642';
+      _step = 'Paso 1/3: Verificando motor nativo de IA...';
+      _detail = 'Comprobando motor Rust (Whisper Vulkan/Metal)';
       _progress = 0.2;
     });
 
@@ -56,8 +56,8 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
     if (!isRunning) {
       setState(() {
         _hasError = true;
-        _step = 'No se pudo conectar al microservicio FastAPI';
-        _detail = 'Asegúrate de que Python y las dependencias de backend/.venv estén listas.';
+        _step = 'Motor nativo de IA no disponible';
+        _detail = 'Verifica que la librería nativa titofy_ffi esté compilada y presente.';
       });
       return;
     }
@@ -158,7 +158,7 @@ class _HybridLyricsDialogState extends State<HybridLyricsDialog> {
       setState(() {
         _hasError = true;
         _step = 'Error en la transcripción';
-        _detail = 'Verifica que backend/.venv tenga faster-whisper instalado.';
+        _detail = 'Verifica que el modelo Whisper GGML seleccionado esté descargado.';
       });
     }
   }

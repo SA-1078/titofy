@@ -22,7 +22,7 @@
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
-const { resolvePython } = require("./src/python-resolver");
+const { resolveTitofyServer } = require("./src/rust-engine-resolver");
 // ─── Parsear argumentos ────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
 
@@ -85,53 +85,22 @@ if (!fs.existsSync(audioFile)) {
   process.exit(1);
 }
 
-// ─── Ruta al script Python ────────────────────────────────────────────────────
-const scriptPath = path.join(__dirname, "..", "backend", "whisper_transcribe.py");
-
-if (!fs.existsSync(scriptPath)) {
-  console.error("❌ No se encontró whisper_transcribe.py en la carpeta del proyecto.");
-  process.exit(1);
-}
-
 if (!fs.existsSync(lrcDir)) {
   fs.mkdirSync(lrcDir, { recursive: true });
 }
 
-// ─── Cargar PATH del sistema (necesario para que ffmpeg sea encontrado) ───────
-const { execSync } = require("child_process");
+// ─── Resolver binario nativo Rust ─────────────────────────────────────────────
+const rustArgs = ["transcribe", audioFile, "--output", outputFile, "--model", model];
+if (language) rustArgs.push("--language", language);
+if (wordMode) rustArgs.push("--words");
+if (force) rustArgs.push("--force");
 
-function getSystemPath() {
-  if (process.platform !== "win32") {
-    return process.env.PATH;
-  }
-  try {
-    // Leer el PATH del sistema y del usuario desde el registro de Windows
-    const machinePath = execSync(
-      'powershell -Command "[System.Environment]::GetEnvironmentVariable(\'PATH\', \'Machine\')"',
-      { encoding: "utf-8" }
-    ).trim();
-    const userPath = execSync(
-      'powershell -Command "[System.Environment]::GetEnvironmentVariable(\'PATH\', \'User\')"',
-      { encoding: "utf-8" }
-    ).trim();
-    return `${machinePath};${userPath}`;
-  } catch {
-    return process.env.PATH; // fallback al PATH actual
-  }
-}
+const env = { ...process.env };
+const serverBin = resolveTitofyServer(env);
 
-// ─── Ejecutar script Python ───────────────────────────────────────────────────
-const pythonArgs = [scriptPath, audioFile, "--output", outputFile, "--model", model];
-
-if (language) pythonArgs.push("--language", language);
-if (wordMode) pythonArgs.push("--words");
-
-const env = { ...process.env, PATH: getSystemPath() };
-const pythonBin = resolvePython(env);
-
-if (!pythonBin) {
-  console.error("❌ No se encontró Python disponible.");
-  console.error("   Instala Python 3.11+ o define la variable PYTHON con la ruta al ejecutable.");
+if (!serverBin) {
+  console.error("❌ No se encontró el binario nativo 'titofy-server'.");
+  console.error("   Compílalo con: cd rust && cargo build --release -p titofy-server --features vulkan");
   process.exit(1);
 }
 
@@ -161,21 +130,16 @@ if (existingLrc && !force) {
   return;
 }
 
-const proc = spawn(pythonBin, pythonArgs, { stdio: "inherit", env });
+const proc = spawn(serverBin, rustArgs, { stdio: "inherit", env });
 
 proc.on("error", (err) => {
-  if (err.code === "ENOENT") {
-    console.error("❌ Python no está instalado o no está en el PATH.");
-    console.error("   Descárgalo en: https://www.python.org/downloads/");
-  } else {
-    console.error(`❌ Error al ejecutar Python: ${err.message}`);
-  }
+  console.error(`❌ Error al ejecutar titofy-server: ${err.message}`);
   process.exit(1);
 });
 
 proc.on("close", (code) => {
   if (code !== 0) {
-    console.error(`\n❌ El script de Python terminó con código de error: ${code}`);
+    console.error(`\n❌ titofy-server terminó con código de error: ${code}`);
     process.exit(code);
   }
 });

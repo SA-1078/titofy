@@ -1,10 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:metadata_god/metadata_god.dart';
 import 'database_service.dart';
+import 'titofy_native_bridge.dart';
 
 /// Modelo de pista musical real con metadatos y estado de favoritos
 class Track {
@@ -91,30 +92,7 @@ class LibraryService extends ChangeNotifier {
   }
 
   void _loadInitialMusicFolder() {
-    // 1. Intentar leer config.yaml del backend si tiene una carpeta guardada
-    try {
-      final candidates = [
-        '../backend/config.yaml',
-        'backend/config.yaml'
-      ];
-      for (final p in candidates) {
-        final configFile = File(p);
-        if (configFile.existsSync()) {
-          final content = configFile.readAsStringSync();
-          final match = RegExp(r'''music_folder:\s*['"]?(.+?)['"]?\s*$''', multiLine: true).firstMatch(content);
-          if (match != null && match.group(1) != null && match.group(1)!.trim().isNotEmpty) {
-            final savedDir = Directory(match.group(1)!.trim());
-            if (savedDir.existsSync()) {
-              scanFolder(savedDir.path);
-              return;
-            }
-          }
-          break;
-        }
-      }
-    } catch (_) {}
-
-    // 2. Si no, buscar en ~/Música o ~/Music del sistema
+    // Buscar carpeta estándar ~/Música o ~/Music del sistema (la preferencia guardada se carga vía SQLite)
     final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
     if (home != null) {
       final musicaDir = Directory('$home/Música');
@@ -261,27 +239,6 @@ class LibraryService extends ChangeNotifier {
     _scanFolder = folderPath;
     notifyListeners();
 
-    // Guardar en config.yaml para persistencia compartida con CLI y Desktop
-    try {
-      final candidates = [
-        '../backend/config.yaml',
-        'backend/config.yaml',
-        '/home/santiago007/Documentos/titofy/backend/config.yaml',
-      ];
-      for (final p in candidates) {
-        final configFile = File(p);
-        if (configFile.existsSync()) {
-          var content = configFile.readAsStringSync();
-          content = content.replaceAll(
-            RegExp(r'''music_folder:\s*['"]?.*?['"]?\s*$''', multiLine: true),
-            "music_folder: '$folderPath'",
-          );
-          configFile.writeAsStringSync(content);
-          break;
-        }
-      }
-    } catch (_) {}
-
     try {
       final newTracks = await compute(_scanFolderIsolate, folderPath);
       _tracks = newTracks;
@@ -315,10 +272,7 @@ class LibraryService extends ChangeNotifier {
     final dir = Directory(folderPath);
     if (!dir.existsSync()) return [];
 
-    try {
-      await MetadataGod.initialize();
-    } catch (_) {}
-
+    final native = TitofyNativeBridge.tryInstance();
     final tracks = <Track>[];
 
     await for (final entity in dir.list(recursive: true, followLinks: false)) {
@@ -331,24 +285,37 @@ class LibraryService extends ChangeNotifier {
       final parsed = _parseArtistAndTitle(filename);
 
       try {
-        final metadata = await MetadataGod.readMetadata(file: entity.path);
-        final artworkData = metadata.picture?.data;
+        final metadata = native?.readMetadataSync(entity.path, includePicture: true);
+        if (metadata == null) {
+          throw Exception('Motor nativo no disponible');
+        }
+        final picB64 = metadata['picture_base64'] as String?;
+        final artworkData = (picB64 != null && picB64.isNotEmpty)
+            ? base64Decode(picB64)
+            : null;
 
-        final title = (metadata.title != null && metadata.title!.trim().isNotEmpty)
-            ? metadata.title!.trim()
+        final rawTitle = metadata['title'] as String?;
+        final title = (rawTitle != null && rawTitle.trim().isNotEmpty)
+            ? rawTitle.trim()
             : parsed['title']!;
 
-        final artist = (metadata.artist != null && metadata.artist!.trim().isNotEmpty)
-            ? metadata.artist!.trim()
+        final rawArtist = metadata['artist'] as String?;
+        final artist = (rawArtist != null && rawArtist.trim().isNotEmpty)
+            ? rawArtist.trim()
             : parsed['artist']!;
+
+        final rawAlbum = metadata['album'] as String?;
+        final durationMs = (metadata['duration_ms'] as num?)?.toInt() ?? 0;
 
         tracks.add(Track(
           path: entity.path,
           title: title,
           artist: artist,
-          album: metadata.album ?? 'Álbum local',
-          duration: metadata.duration ?? Duration.zero,
-          artwork: artworkData != null ? Uint8List.fromList(artworkData) : null,
+          album: (rawAlbum != null && rawAlbum.trim().isNotEmpty)
+              ? rawAlbum.trim()
+              : 'Álbum local',
+          duration: Duration(milliseconds: durationMs),
+          artwork: artworkData,
         ));
       } catch (_) {
         tracks.add(Track(

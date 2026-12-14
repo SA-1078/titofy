@@ -135,38 +135,53 @@ class _ExpandedSpectrumViewState extends State<ExpandedSpectrumView> {
         ),
 
         // ── 4. Letra Flotante Sincronizada (Cuando Con Letras está activo) ───
-        if (_showLyrics && lyrics.currentLine != null)
+        if (_showLyrics)
           Positioned(
             top: 72,
             left: 48,
             right: 48,
-            child: Center(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 200),
-                child: Container(
-                  key: ValueKey(lyrics.currentLine!.text),
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: c.surface.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: c.primary.withValues(alpha: 0.45)),
-                    boxShadow: [
-                      BoxShadow(color: c.primary.withValues(alpha: 0.25), blurRadius: 20),
-                    ],
-                  ),
-                  child: Text(
-                    lyrics.currentLine!.text,
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: c.textPrimary,
+            child: ListenableBuilder(
+              listenable: lyrics,
+              builder: (context, _) {
+                final line = lyrics.currentLine;
+                if (line == null) return const SizedBox.shrink();
+                return Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: Container(
+                      key: ValueKey(line.text),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.surface.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: c.primary.withValues(alpha: 0.45),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: c.primary.withValues(alpha: 0.25),
+                            blurRadius: 20,
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        line.text,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: c.textPrimary,
+                        ),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
       ],

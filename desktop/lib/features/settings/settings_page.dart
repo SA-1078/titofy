@@ -468,9 +468,11 @@ class _SettingsPageState extends State<SettingsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            api.isOnline
-                                ? 'Conexión activa con FastAPI (http://127.0.0.1:8642)'
-                                : 'Servidor local no detectado en el puerto 8642',
+                            api.isNativeEngine
+                                ? 'Motor nativo Rust activo (${(api.lastHealth?['gpu_backend'] ?? 'cpu').toString().toUpperCase()} · sin Python)'
+                                : api.isOnline
+                                    ? 'Conexión activa con FastAPI (http://127.0.0.1:8642)'
+                                    : 'Servidor local no detectado en el puerto 8642',
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
@@ -511,39 +513,41 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _urlCtrl,
-                        style: TextStyle(fontSize: 13, color: c.textPrimary),
-                        decoration: InputDecoration(
-                          labelText: 'URL del Microservicio Local',
-                          labelStyle: TextStyle(color: c.textSecondary, fontSize: 12),
-                          filled: true,
-                          fillColor: c.backgroundAlt,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide.none,
+                if (!api.isNativeEngine) ...[
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _urlCtrl,
+                          style: TextStyle(fontSize: 13, color: c.textPrimary),
+                          decoration: InputDecoration(
+                            labelText: 'URL del Microservicio Local',
+                            labelStyle: TextStyle(color: c.textSecondary, fontSize: 12),
+                            filled: true,
+                            fillColor: c.backgroundAlt,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           ),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: c.surfaceHover,
-                        foregroundColor: c.textPrimary,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                      const SizedBox(width: 12),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: c.surfaceHover,
+                          foregroundColor: c.textPrimary,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                        ),
+                        onPressed: () => api.updateBaseUrl(_urlCtrl.text.trim()),
+                        child: const Text('Guardar'),
                       ),
-                      onPressed: () => api.updateBaseUrl(_urlCtrl.text.trim()),
-                      child: const Text('Guardar'),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
                 if (api.lastHealth != null) ...[
                   const SizedBox(height: 14),
                   Container(
@@ -557,9 +561,19 @@ class _SettingsPageState extends State<SettingsPage> {
                         Icon(Icons.psychology_rounded, size: 20, color: c.primaryLight),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(
-                            'Modelos descargados dis: ${(api.lastHealth!['models_loaded'] as List?)?.join(', ') ?? 'Ninguno cargado aún (se cargan on-demand)'}',
-                            style: TextStyle(fontSize: 12, color: c.textSecondary),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (api.isNativeEngine && (api.lastHealth!['gpu_devices'] as List?)?.isNotEmpty == true)
+                                Text(
+                                  'GPU activa: ${((api.lastHealth!['gpu_devices'] as List).first as Map)['name']} (${((api.lastHealth!['gpu_devices'] as List).first as Map)['vram_total_mb']} MiB)',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.textPrimary),
+                                ),
+                              Text(
+                                'Modelos en memoria: ${(api.lastHealth!['models_loaded'] as List?)?.isNotEmpty == true ? (api.lastHealth!['models_loaded'] as List).join(', ') : 'Ninguno cargado aún (se cargan on-demand)'}',
+                                style: TextStyle(fontSize: 12, color: c.textSecondary),
+                              ),
+                            ],
                           ),
                         ),
                       ],

@@ -13,7 +13,15 @@ $InstallDir = Join-Path $env:LocalAppData "Titofy"
 $DesktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Titofy.lnk"
 $StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Titofy"
 
-# 1. Compilar si no existe
+# 1. Compilar motor nativo Rust (titofy_ffi.dll) y release Flutter si no existen
+$RustDll = Join-Path $RepoDir "rust\target\release\titofy_ffi.dll"
+if (-not (Test-Path $RustDll)) {
+    Write-Host "🦀 Compilando motor nativo Rust (titofy_ffi.dll con Vulkan)..." -ForegroundColor Yellow
+    Push-Location (Join-Path $RepoDir "rust")
+    cargo build --release -p titofy-ffi --features vulkan
+    Pop-Location
+}
+
 if (-not (Test-Path "$BundleSrc\desktop.exe")) {
     Write-Host "⚙️ Compilando release nativo de Titofy en Windows..." -ForegroundColor Yellow
     Push-Location (Join-Path $RepoDir "desktop")
@@ -21,7 +29,7 @@ if (-not (Test-Path "$BundleSrc\desktop.exe")) {
     Pop-Location
 }
 
-# 2. Copiar archivos
+# 2. Copiar bundle nativo autocontenido (Flutter + titofy_ffi.dll, sin Python)
 Write-Host "📦 Copiando archivos de Titofy a $InstallDir..." -ForegroundColor Green
 if (Test-Path $InstallDir) {
     Remove-Item $InstallDir -Recurse -Force
@@ -29,15 +37,7 @@ if (Test-Path $InstallDir) {
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item "$BundleSrc\*" -Destination $InstallDir -Recurse -Force
 
-# 3. Enlazar backend de IA
-Write-Host "🧠 Conectando backend de IA..." -ForegroundColor Green
-$BackendSrc = Join-Path $RepoDir "backend"
-$BackendDst = Join-Path $InstallDir "backend"
-if (-not (Test-Path $BackendDst)) {
-    New-Item -ItemType SymbolicLink -Path $BackendDst -Target $BackendSrc -Force | Out-Null
-}
-
-# 4. Crear accesos directos
+# 3. Crear accesos directos
 Write-Host "🖥️ Creando accesos directos..." -ForegroundColor Green
 $WshShell = New-Object -ComObject WScript.Shell
 $ExePath = Join-Path $InstallDir "desktop.exe"

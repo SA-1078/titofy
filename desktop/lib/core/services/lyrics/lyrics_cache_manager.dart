@@ -22,19 +22,19 @@ class LyricsCacheManager {
     final envTemp = Platform.environment['TEMP'];
     final envLocal = Platform.environment['LOCALAPPDATA'];
 
+    final envHome = Platform.environment['HOME'];
     final candidateDirs = [
+      if (envHome != null) '$envHome/.local/share/com.titofy.desktop/lrc',
+      if (envHome != null) '$envHome/.local/share/titofy/lrc',
+      if (envLocal != null) '$envLocal/Titofy/lrc',
+      '$sysTemp/titofy/lrc',
       '$sysTemp/cli/lrc',
       if (envTemp != null) '$envTemp/cli/lrc',
       if (envLocal != null) '$envLocal/Temp/cli/lrc',
-      '$sysTemp/titofy/lrc',
       '../cli/lrc',
       'cli/lrc',
-      '../backend/lrc',
-      'backend/lrc',
       '$audioDir/lyrics',
       '$audioDir/lrc',
-      '/home/santiago007/Documentos/titofy/cli/lrc',
-      '/home/santiago007/Documentos/titofy/backend/lrc',
     ];
 
     // 1. Coincidencia exacta de archivo ($baseName.lrc)

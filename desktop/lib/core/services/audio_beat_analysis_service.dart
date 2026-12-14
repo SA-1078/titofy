@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'titofy_native_bridge.dart';
 
 /// Evento percusivo detectado durante el análisis previo de una pista.
 class AudioBeatEvent {
@@ -21,22 +22,36 @@ class AudioBeatEvent {
   );
 }
 
-/// Perfil temporal compacto usado por los visualizadores.
-/// Las muestras están separadas 20 ms y no contienen audio reproducible.
+/// Perfil temporal y espectral compacto usado por los visualizadores GPU.
+/// Incluye energía global, sub-bandas y matriz STFT logarítmica de 32 bandas
+/// (cuantizada en `Uint8List` para cero copias por frame).
 class AudioBeatProfile {
   final double frameDuration;
   final List<double> energy;
   final List<double> lowEnergy;
+  final List<double> midEnergy;
+  final List<double> highEnergy;
   final List<AudioBeatEvent> beats;
+  final int numBands;
+  final Uint8List? bandsFlat;
 
   const AudioBeatProfile({
     required this.frameDuration,
     required this.energy,
     required this.lowEnergy,
+    this.midEnergy = const [],
+    this.highEnergy = const [],
     required this.beats,
+    this.numBands = 0,
+    this.bandsFlat,
   });
 
   double get duration => energy.length * frameDuration;
+
+  int get spectrumFrameCount =>
+      numBands > 0 && bandsFlat != null ? bandsFlat!.length ~/ numBands : 0;
+
+  bool get hasSpectrum => numBands > 0 && spectrumFrameCount > 0;
 
   double _sample(List<double> values, double time) {
     if (values.isEmpty) return 0.0;
@@ -49,6 +64,36 @@ class AudioBeatProfile {
 
   double energyAt(double time) => _sample(energy, time);
   double lowEnergyAt(double time) => _sample(lowEnergy, time);
+  double midEnergyAt(double time) =>
+      midEnergy.isNotEmpty ? _sample(midEnergy, time) : energyAt(time) * 0.75;
+  double highEnergyAt(double time) =>
+      highEnergy.isNotEmpty ? _sample(highEnergy, time) : energyAt(time) * 0.45;
+
+  /// Escribe las `numBands` bandas espectrales interpoladas linealmente en [out]
+  /// (valores en `0.0..1.0`) sin asignar memoria en el hilo UI.
+  bool sampleBandsAt(double time, List<double> out) {
+    final flat = bandsFlat;
+    final bands = numBands;
+    if (flat == null || bands <= 0 || out.length < bands) return false;
+    final frameCount = flat.length ~/ bands;
+    if (frameCount <= 0) return false;
+
+    final position = (time / frameDuration).clamp(0.0, frameCount - 1.0);
+    final index = position.floor();
+    final next = (index + 1) < frameCount ? index + 1 : frameCount - 1;
+    final fraction = position - index;
+    final inv = 1.0 - fraction;
+    final base0 = index * bands;
+    final base1 = next * bands;
+    const scale = 1.0 / 255.0;
+
+    for (var b = 0; b < bands; b++) {
+      final v0 = flat[base0 + b];
+      final v1 = flat[base1 + b];
+      out[b] = (v0 * inv + v1 * fraction) * scale;
+    }
+    return true;
+  }
 
   Iterable<AudioBeatEvent> eventsBetween(double from, double to) sync* {
     for (final event in beats) {
@@ -60,25 +105,45 @@ class AudioBeatProfile {
     'frameDuration': frameDuration,
     'energy': energy,
     'lowEnergy': lowEnergy,
+    'midEnergy': midEnergy,
+    'highEnergy': highEnergy,
     'beats': beats.map((event) => event.toJson()).toList(),
+    'numBands': numBands,
+    'bandsB64': bandsFlat != null ? base64Encode(bandsFlat!) : '',
   };
 
-  factory AudioBeatProfile.fromJson(Map<String, dynamic> json) =>
-      AudioBeatProfile(
-        frameDuration: (json['frameDuration'] as num).toDouble(),
-        energy: (json['energy'] as List)
-            .map((v) => (v as num).toDouble())
-            .toList(),
-        lowEnergy: (json['lowEnergy'] as List)
-            .map((v) => (v as num).toDouble())
-            .toList(),
-        beats: (json['beats'] as List)
-            .map(
-              (v) =>
-                  AudioBeatEvent.fromJson(Map<String, dynamic>.from(v as Map)),
-            )
-            .toList(),
-      );
+  factory AudioBeatProfile.fromJson(Map<String, dynamic> json) {
+    final numBands = (json['numBands'] as num?)?.toInt() ?? 0;
+    final bandsB64 = json['bandsB64'] as String?;
+    Uint8List? bandsFlat;
+    if (numBands > 0 && bandsB64 != null && bandsB64.isNotEmpty) {
+      try {
+        bandsFlat = base64Decode(bandsB64);
+      } catch (_) {
+        bandsFlat = null;
+      }
+    }
+    List<double> parseDoubles(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw.map((v) => (v as num).toDouble()).toList();
+    }
+
+    return AudioBeatProfile(
+      frameDuration: (json['frameDuration'] as num).toDouble(),
+      energy: parseDoubles(json['energy']),
+      lowEnergy: parseDoubles(json['lowEnergy']),
+      midEnergy: parseDoubles(json['midEnergy']),
+      highEnergy: parseDoubles(json['highEnergy']),
+      beats: (json['beats'] as List? ?? const [])
+          .map(
+            (v) =>
+                AudioBeatEvent.fromJson(Map<String, dynamic>.from(v as Map)),
+          )
+          .toList(),
+      numBands: bandsFlat != null ? numBands : 0,
+      bandsFlat: bandsFlat,
+    );
+  }
 }
 
 class AudioBeatAnalysisService {
@@ -88,6 +153,16 @@ class AudioBeatAnalysisService {
   Future<AudioBeatProfile?> analyze(String audioPath) async {
     final file = File(audioPath);
     if (!file.existsSync()) return null;
+
+    // 1. Vía principal: motor nativo Rust (`symphonia` en memoria, sin proceso ffmpeg)
+    if (TitofyNativeBridge.isAvailable) {
+      try {
+        final raw = await TitofyNativeBridge.analyzeBeatsAsync(audioPath);
+        return AudioBeatProfile.fromJson(raw);
+      } catch (_) {
+        // Continuar al fallback ffmpeg solo si el formato no fuera soportado
+      }
+    }
 
     final stat = await file.stat();
     final cacheFile = await _cacheFile(audioPath, stat);

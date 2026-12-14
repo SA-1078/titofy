@@ -18,11 +18,19 @@ echo "=========================================================="
 echo "          🚀 INSTALADOR OFICIAL DE TITOFY (LINUX)         "
 echo "=========================================================="
 
-# 1. Compilar release nativo de Flutter
-echo "⚙️ Compilando release nativo más reciente de Titofy con Flutter..."
+# 1. Compilar motor nativo Rust (Whisper Vulkan + lofty + symphonia) y release Flutter
+echo "🦀 1. Compilando motor nativo Rust (titofy-ffi con Vulkan)..."
+if command -v glslc >/dev/null 2>&1; then
+  (cd "$REPO_DIR/rust" && cargo build --release -p titofy-ffi --features vulkan)
+else
+  echo "⚠️  glslc no detectado; compilando titofy-ffi en modo CPU (instala 'glslc' para aceleración GPU Vulkan)."
+  (cd "$REPO_DIR/rust" && cargo build --release -p titofy-ffi)
+fi
+
+echo "⚙️  2. Compilando release nativo de Titofy Desktop con Flutter..."
 (cd "$REPO_DIR/desktop" && flutter build linux --release)
 
-echo "📦 1. Creando directorios del sistema de usuario..."
+echo "📦 3. Creando directorios del sistema de usuario..."
 mkdir -p "$INSTALL_DIR"
 mkdir -p "$BIN_DIR"
 mkdir -p "$DESKTOP_DIR"
@@ -30,16 +38,14 @@ mkdir -p "$ICON_DIR_512"
 mkdir -p "$ICON_DIR_256"
 mkdir -p "$PIXMAPS_DIR"
 
-echo "📂 2. Instalando bundle nativo de Titofy..."
+echo "📂 4. Instalando bundle nativo autocontenido (Flutter + libtitofy_ffi.so, sin Python)..."
 rm -rf "$INSTALL_DIR/bundle"
+rm -rf "$INSTALL_DIR/backend"
 mkdir -p "$INSTALL_DIR/bundle"
 cp -r "$BUNDLE_SRC/"* "$INSTALL_DIR/bundle/"
 chmod +x "$INSTALL_DIR/bundle/desktop"
 
-echo "🧠 3. Enlazando backend de IA (FastAPI / Whisper)..."
-ln -sfn "$REPO_DIR/backend" "$INSTALL_DIR/backend"
-
-echo "🎨 4. Instalando ícono oficial de la aplicación..."
+echo "🎨 5. Instalando ícono oficial de la aplicación..."
 ICON_SRC="$REPO_DIR/desktop/assets/images/logo.png"
 cp "$ICON_SRC" "$ICON_DIR_512/titofy.png" 2>/dev/null || true
 cp "$ICON_SRC" "$ICON_DIR_256/titofy.png" 2>/dev/null || true

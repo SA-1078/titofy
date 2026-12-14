@@ -16,18 +16,14 @@ import 'expanded_player/expanded_playback_controls.dart';
 import 'expanded_player/expanded_spectrum_view.dart';
 import 'expanded_player/expanded_rhythm_view.dart';
 import 'expanded_player/expanded_karaoke_view.dart';
-import 'expanded_player/expanded_cli_spectrum.dart';
-import 'expanded_player/expanded_cli_classic.dart';
 
 export 'expanded_player/expanded_playback_controls.dart';
 export 'expanded_player/expanded_spectrum_view.dart';
 export 'expanded_player/spectrum_style_selector.dart';
 export 'expanded_player/expanded_rhythm_view.dart';
 export 'expanded_player/expanded_karaoke_view.dart';
-export 'expanded_player/expanded_cli_spectrum.dart';
-export 'expanded_player/expanded_cli_classic.dart';
 
-/// Reproductor Inmersivo con Modos Múltiples (Karaoke Continuo, Modo Clásico CLI y Espectro Neón FFT)
+/// Reproductor Inmersivo con Modos Múltiples (Espectro Neón, Modo Ritmo y Karaoke)
 class ExpandedPlayerView extends StatefulWidget {
   final bool isEmbedded;
   final VisualizerMode? initialMode;
@@ -69,8 +65,6 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
   final ScrollController _lyricsScrollCtrl = ScrollController();
   Duration _lastTick = Duration.zero;
   bool _lastPlaying = false;
-  int _lastAutoScrolled = -1;
-  int _scheduledAutoScroll = -1;
 
   bool _forceShowLyrics = false;
   bool _forceShowVisualizer = false;
@@ -99,6 +93,12 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
           _spectrumController.setMode(VisualizerMode.spectrumOnly);
           db.setSetting('visualizer_mode', VisualizerMode.spectrumOnly.name);
           db.setSetting('spectrum_show_lyrics', 'true');
+        } else if (savedMode == 'cliSpectrum') {
+          _spectrumController.setMode(VisualizerMode.spectrumOnly);
+          db.setSetting('visualizer_mode', VisualizerMode.spectrumOnly.name);
+        } else if (savedMode == 'cliClassic') {
+          _spectrumController.setMode(VisualizerMode.lyricsOnly);
+          db.setSetting('visualizer_mode', VisualizerMode.lyricsOnly.name);
         } else {
           for (final m in VisualizerMode.values) {
             if (m.name == savedMode) {
@@ -120,12 +120,11 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
         final player = context.read<PlayerService>();
         final playing = player.isPlaying;
         // En pausa basta con un frame de decaimiento; después no hay trabajo
-        // visual que recalcular. El modo Ritmo tiene su propio ticker;
-        // Karaoke y Letras CLI tampoco consumen este controlador.
+        // visual que recalcular. El modo Ritmo tiene su propio ticker y
+        // Karaoke no consume este controlador.
         final modeUsesSpectrum =
             _spectrumController.mode == VisualizerMode.spectrumOnly ||
-            _spectrumController.mode == VisualizerMode.hybrid ||
-            _spectrumController.mode == VisualizerMode.cliSpectrum;
+            _spectrumController.mode == VisualizerMode.hybrid;
         if (modeUsesSpectrum && (playing || _lastPlaying)) {
           _spectrumController.updateFrame(
             playing,
@@ -147,57 +146,19 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
     super.dispose();
   }
 
-  void _scrollToActiveLyric(int index) {
-    _scheduledAutoScroll = -1;
-    if (!_lyricsScrollCtrl.hasClients) return;
-    _lastAutoScrolled = index;
-
-    const itemHeight = 56.0;
-    final target = index * itemHeight;
-    _lyricsScrollCtrl.animateTo(
-      target.clamp(0.0, _lyricsScrollCtrl.position.maxScrollExtent),
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
-  Color _getSourceTextColor(String? type) {
-    switch (type) {
-      case 'online':
-        return const Color(0xFF00E5FF);
-      case 'local_ai':
-        return const Color(0xFFD580FF);
-      case 'hybrid':
-        return Colors.amberAccent;
-      case 'local_file':
-        return const Color(0xFF00E676);
-      default:
-        return context.colors.primaryLight;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    // La posición se consume en los tickers/painters y en los controles. Si
-    // escuchamos todo PlayerService aquí, reconstruimos toda la vista cada
-    // 100 ms aunque la pista no haya cambiado.
+    // La posición se consume en los tickers/painters y en los controles.
+    // Las líneas de letra se escuchan localmente en cada vista (Karaoke, pills)
+    // para no reconstruir toda la pantalla ni la portada con cada cambio de verso.
     context.select<PlayerService, String?>(
       (player) => player.currentTrack?.path,
     );
+    context.select<LyricsService, (bool, String)>(
+      (l) => (l.isLoading, l.statusMessage),
+    );
     final player = context.read<PlayerService>();
-    final lyrics = context.watch<LyricsService>();
-
-    if (lyrics.currentIndex >= 0 &&
-        lyrics.currentIndex != _lastAutoScrolled &&
-        lyrics.lines.isNotEmpty) {
-      final targetIdx = lyrics.currentIndex;
-      if (_scheduledAutoScroll != targetIdx) {
-        _scheduledAutoScroll = targetIdx;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _scrollToActiveLyric(targetIdx);
-        });
-      }
-    }
+    final lyrics = context.read<LyricsService>();
 
     final c = context.colors;
     final isDark = context.isDarkMode;
@@ -253,18 +214,6 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
                           'Karaoke',
                           Icons.mic_external_on_rounded,
                           VisualizerMode.lyricsOnly,
-                          c,
-                        ),
-                        _buildModeTab(
-                          'Espectro CLI',
-                          Icons.terminal_rounded,
-                          VisualizerMode.cliSpectrum,
-                          c,
-                        ),
-                        _buildModeTab(
-                          'Letras CLI',
-                          Icons.code_rounded,
-                          VisualizerMode.cliClassic,
                           c,
                         ),
                       ],
@@ -478,19 +427,6 @@ class _ExpandedPlayerViewState extends State<ExpandedPlayerView>
               _forceShowLyrics = false;
             });
           },
-        );
-      case VisualizerMode.cliSpectrum:
-        return ExpandedCliSpectrumView(
-          player: player,
-          lyrics: lyrics,
-          spectrumController: _spectrumController,
-          getSourceTextColor: _getSourceTextColor,
-        );
-      case VisualizerMode.cliClassic:
-        return ExpandedCliClassicView(
-          player: player,
-          lyrics: lyrics,
-          getSourceTextColor: _getSourceTextColor,
         );
     }
   }

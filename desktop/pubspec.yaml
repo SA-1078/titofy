@@ -15,11 +15,15 @@ dependencies:
   media_kit: ^1.1.11
   media_kit_libs_linux: ^1.0.7          # libs nativas Linux (libmpv)
   media_kit_libs_windows_audio: ^1.0.7  # libs nativas Windows (libmpv audio)
+  media_kit_libs_macos_audio: ^1.0.7    # libs nativas macOS (libmpv audio)
 
   # ── Selector de archivos y carpetas ────────────────────────────────────────
   file_picker: ^10.1.9
 
-  # ── HTTP client para API local (localhost:8642) ────────────────────────────
+  # ── Puente nativo Rust (Whisper Vulkan/Metal + lofty + symphonia) ─────────
+  ffi: ^2.1.3
+
+  # ── HTTP client (fallback opcional de transición) ─────────────────────────
   http: ^1.4.0
 
   # ── Base de datos local (biblioteca de música/video) ──────────────────────
@@ -37,9 +41,6 @@ dependencies:
 
   # ── State management ──────────────────────────────────────────────────────
   provider: ^6.1.5
-
-  # ── Metadatos de audio (carátulas ID3, título, artista) ───────────────────
-  metadata_god: ^1.1.0          # Pure Dart, sin dependencias nativas
 
   # ── Tipografía (Outfit, JetBrains Mono via Google Fonts) ─────────────────
   google_fonts: ^6.2.1
@@ -61,5 +62,6 @@ flutter:
   assets:
     - assets/images/
 
-dependency_overrides:
-  flutter_rust_bridge: 2.11.1
+  # ── Shaders GPU (GLSL compilado a SPIR-V / SkSL por Flutter) ──────────────
+  shaders:
+    - shaders/rhythm_neon.frag

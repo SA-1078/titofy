@@ -26,7 +26,7 @@ const {
 const { startPlayer } = require("../player");
 const { startAsciiPlayer } = require("../ascii-player");
 const { LyricSyncAPI } = require("../api-client");
-const { resolvePython } = require("../python-resolver");
+const { resolveTitofyServer } = require("../rust-engine-resolver");
 
 async function pause(message = "Presiona Enter para volver") {
   try {
@@ -175,18 +175,17 @@ async function resolveHybridLyrics(audioPath, options = {}) {
 
 async function generateLrc(audioPath, model = "small", language = "auto") {
   const lrcPath = getLrcPath(audioPath);
-  const scriptPath = path.join(__dirname, "..", "..", "..", "backend", "whisper_transcribe.py");
-  const pythonBin = resolvePython(SYSTEM_ENV);
+  const serverBin = resolveTitofyServer(SYSTEM_ENV);
 
-  if (!pythonBin) {
-    ui.notice("Python no disponible", "Instala Python 3.11+ o define la variable PYTHON con la ruta al ejecutable.", "danger");
+  if (!serverBin) {
+    ui.notice("Motor Rust no disponible", "Compila el motor nativo con: cd rust && cargo build --release -p titofy-server", "danger");
     return false;
   }
 
   const success = await new Promise((resolve) => {
     const proc = spawn(
-      pythonBin,
-      [scriptPath, audioPath, "--output", lrcPath, "--model", model, "--language", language, "--force"],
+      serverBin,
+      ["transcribe", audioPath, "--output", lrcPath, "--model", model, "--language", language, "--force"],
       { stdio: "inherit", env: SYSTEM_ENV }
     );
 
@@ -195,7 +194,7 @@ async function generateLrc(audioPath, model = "small", language = "auto") {
     });
 
     proc.on("error", () => {
-      ui.notice("Python no disponible", "Instala Python 3.11+ y verifica que este en PATH.", "danger");
+      ui.notice("Motor Rust no disponible", "No se pudo ejecutar titofy-server.", "danger");
       resolve(false);
     });
   });
@@ -269,21 +268,20 @@ async function alignLyrics(audioPath) {
 
   ui.notice("Alineacion", `Sincronizando ${lyricsText.split(/\r?\n/).length} linea(s)...`, "info");
 
-  const scriptPath = path.join(__dirname, "..", "..", "..", "backend", "whisper_align.py");
   const tempTxt = path.join(__dirname, "..", "..", "_temp_lyrics.txt");
   fs.writeFileSync(tempTxt, lyricsText, "utf-8");
-  const pythonBin = resolvePython(SYSTEM_ENV);
+  const serverBin = resolveTitofyServer(SYSTEM_ENV);
 
-  if (!pythonBin) {
+  if (!serverBin) {
     try { fs.unlinkSync(tempTxt); } catch { }
-    ui.notice("Python no disponible", "Instala Python 3.11+ o define la variable PYTHON con la ruta al ejecutable.", "danger");
+    ui.notice("Motor Rust no disponible", "Compila el motor nativo con: cd rust && cargo build --release -p titofy-server", "danger");
     return false;
   }
 
   return new Promise((resolve) => {
     const proc = spawn(
-      pythonBin,
-      [scriptPath, audioPath, "--lyrics", tempTxt, "--output", lrcPath, "--language", "es"],
+      serverBin,
+      ["align", audioPath, "--lyrics", tempTxt, "--output", lrcPath, "--language", "es"],
       { stdio: "inherit", env: SYSTEM_ENV }
     );
 
@@ -293,14 +291,14 @@ async function alignLyrics(audioPath) {
       if (code === 0) {
         ui.notice("Alineacion completada", `Guardado en lrc/${path.basename(lrcPath)}`, "ok");
       } else {
-        ui.notice("Alineacion fallida", `Python salio con codigo ${code}.`, "danger");
+        ui.notice("Alineacion fallida", `titofy-server salio con codigo ${code}.`, "danger");
       }
       resolve(code === 0);
     });
 
     proc.on("error", () => {
       try { fs.unlinkSync(tempTxt); } catch { }
-      ui.notice("Python no disponible", "Instala Python 3.11+ y verifica que este en PATH.", "danger");
+      ui.notice("Motor Rust no disponible", "No se pudo ejecutar titofy-server.", "danger");
       resolve(false);
     });
   });
