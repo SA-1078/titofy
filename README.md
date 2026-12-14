@@ -38,39 +38,6 @@ La 3.1 es una versión de **estabilización** sobre la migración a Rust de la 3
 
 ---
 
-## ✨ Novedades en v3.0 (Migración Completa del Backend a Rust)
-
-- 🦀 **Eliminación total de Python, PyTorch, CUDA DLLs y PyInstaller:**
-  - El instalador deja de requerir entornos `.venv`, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, parches `_MEI` o procesos `api_server.exe` en el puerto `8642`.
-  - Arranque instantáneo de la app Desktop y validación SHA-256 atómica (`.part → .bin`) en la descarga de modelos GGML FP16.
-- 🚀 **Aceleración GPU Universal (Vulkan + Metal) en FP16 Completo:**
-  - En pruebas reales sobre **NVIDIA RTX 5070 Laptop GPU (Vulkan `KHR_coopmat` + `fp16`)**, una pista MP3 completa de 4 min 03 s se decodifica, remuestrea, transcribe y formatea a `.lrc` en **6.72 s (~36x tiempo real)** usando ~313 MB de VRAM.
-  - **Nuevo soporte oficial para macOS** (`desktop/macos/` + `.github/workflows/build_macos.yml` con aceleración Apple Metal).
-- 🎧 **Audio y Metadatos Nativos en Memoria:**
-  - `symphonia + rubato::FftFixedIn` (con compensación de latencia `output_delay()`) decodifica MP3, FLAC, M4A/AAC, OGG/Vorbis, WAV y MKV sin lanzar `ffmpeg`.
-  - `lofty` reemplaza tanto `ffprobe` como `metadata_god` (y elimina `flutter_rust_bridge` de `pubspec.yaml`).
-- 🎯 **Resolución Híbrida de 3 Niveles + Forced Alignment en Rust:**
-  - Paso 0 (`lofty` tags + normalización) → Nivel 1 (`LRCLIB` + `NetEase` concurrentes con `tokio::join!`) → Nivel 2 (`Genius` + `Lyrist` + `Lyrics.ovh` + Forced Alignment acústico con umbral de intro ≥ 3.0 s y marcador `[00:00.00](intro)`) → Nivel 3 (Whisper local offline).
-
-```text
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                            ARQUITECTURA TITOFY v3.1 (0 % PYTHON)                       │
-│                                                                                        │
-│   Flutter Desktop (Linux / Windows / macOS)          Titofy CLI (Terminal)             │
-│                     │                                          │                       │
-│          dart:ffi en memoria                     titofy-server (Axum / CLI)            │
-│                     ▼                                          ▼                       │
-│   ┌──────────────────────────────────────────────────────────────────────────────┐     │
-│   │                       rust/crates/titofy-core (Rust)                         │     │
-│   │  • whisper-rs (GGML FP16: Vulkan / Metal / CPU) + Forced Alignment           │     │
-│   │  • symphonia + rubato (PCM 16 kHz Whisper & perfil acústico de beats 2 kHz)  │     │
-│   │  • lofty (ID3 / Vorbis / MP4 / FLAC + carátulas embebidas)                   │     │
-│   │  • reqwest + tokio (LRCLIB, NetEase, Genius, Lyrist, Lyrics.ovh)             │     │
-│   │  • postprocess (anti-alucinaciones, rapidfuzz, clasificador de secciones)    │     │
-│   │  • youtube (binario standalone yt-dlp + fallback oEmbed)                     │     │
-│   └──────────────────────────────────────────────────────────────────────────────┘     │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-```
 
 ---
 
