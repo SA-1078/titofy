@@ -52,14 +52,14 @@ jobs:
           Pop-Location
           if (($cargoExit -ne 0) -or !(Test-Path "rust\target\release\titofy_ffi.dll")) {
             $log = @(Get-Content "$env:RUNNER_TEMP\cargo-build.log")
-            # Bloque "--- stderr" del build script (ahí está el error real de CMake/MSVC), en UNA anotación
-            $start = ($log | Select-String -Pattern "^--- stderr" | Select-Object -First 1).LineNumber
-            if (-not $start) { $start = [Math]::Max(1, $log.Count - 60) }
-            $block = $log[($start - 1)..([Math]::Min($log.Count - 1, $start + 80))] -join "`n"
-            $block = $block -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
-            Write-Host "::error title=cargo stderr::$block"
-            $log | Select-String -Pattern "CMake Error|error C\d+|error LNK|fatal error|Could NOT find|No such file" |
-              Select-Object -First 6 | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            # Contexto alrededor de cada "CMake Error" / "error C" / "FAILED" (el error real de whisper.cpp)
+            $hits = @($log | Select-String -Pattern "CMake Error|error C\d+|error LNK|fatal error|FAILED:|MSB\d+|Could NOT find|is not able to compile" | Select-Object -First 3)
+            foreach ($h in $hits) {
+              $i = $h.LineNumber - 1
+              $ctx = $log[[Math]::Max(0, $i - 3)..[Math]::Min($log.Count - 1, $i + 28)] -join "`n"
+              $ctx = $ctx -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+              Write-Host "::error title=contexto línea $($h.LineNumber)::$ctx"
+            }
             throw "Error crítico: cargo terminó con código $cargoExit y no generó titofy_ffi.dll"
           }
 
