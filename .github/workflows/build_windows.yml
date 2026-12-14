@@ -51,10 +51,15 @@ jobs:
           $cargoExit = $LASTEXITCODE
           Pop-Location
           if (($cargoExit -ne 0) -or !(Test-Path "rust\target\release\titofy_ffi.dll")) {
-            $log = Get-Content "$env:RUNNER_TEMP\cargo-build.log"
-            $log | Select-String -Pattern "error|failed|could not|not found|CMake Error" -CaseSensitive:$false |
+            $log = @(Get-Content "$env:RUNNER_TEMP\cargo-build.log")
+            # Bloque "--- stderr" del build script (ahí está el error real de CMake/MSVC), en UNA anotación
+            $start = ($log | Select-String -Pattern "^--- stderr" | Select-Object -First 1).LineNumber
+            if (-not $start) { $start = [Math]::Max(1, $log.Count - 60) }
+            $block = $log[($start - 1)..([Math]::Min($log.Count - 1, $start + 80))] -join "`n"
+            $block = $block -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+            Write-Host "::error title=cargo stderr::$block"
+            $log | Select-String -Pattern "CMake Error|error C\d+|error LNK|fatal error|Could NOT find|No such file" |
               Select-Object -First 6 | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
-            $log | Select-Object -Last 4 | ForEach-Object { Write-Host "::error::[cola] $($_.Trim())" }
             throw "Error crítico: cargo terminó con código $cargoExit y no generó titofy_ffi.dll"
           }
 
