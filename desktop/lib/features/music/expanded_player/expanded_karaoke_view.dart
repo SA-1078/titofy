@@ -8,6 +8,7 @@ import '../../../core/theme/colors.dart';
 import '../../../core/services/player_service.dart';
 import '../../../core/services/lyrics_service.dart';
 import '../../visualizer/spectrum_controller.dart';
+import 'karaoke/karaoke_ai_model_picker.dart';
 import 'karaoke/karaoke_artwork_column.dart';
 import 'karaoke/karaoke_empty_state.dart';
 import 'karaoke/karaoke_lyrics_actions.dart';
@@ -221,11 +222,12 @@ class _ExpandedKaraokeViewState extends State<ExpandedKaraokeView>
         leftArtworkColumn,
         Expanded(
           flex: 6,
-          child: Selector<LyricsService, (bool, String, String?, List<LyricLine>)>(
+          child: Selector<LyricsService, (bool, String, String?, List<LyricLine>, bool)>(
             selector: (_, l) =>
-                (l.isLoading, l.statusMessage, l.loadedAudioPath, l.lines),
+                (l.isLoading, l.statusMessage, l.loadedAudioPath, l.lines,
+                l.needsAiModelChoice),
             builder: (context, state, _) {
-              final (isLoading, statusMessage, loadedAudioPath, allLines) =
+              final (isLoading, statusMessage, loadedAudioPath, allLines, needsAiChoice) =
                   state;
               final bool isMatchingTrack =
                   loadedAudioPath == null ||
@@ -237,6 +239,13 @@ class _ExpandedKaraokeViewState extends State<ExpandedKaraokeView>
 
               if (isLoading) {
                 return KaraokeLoadingView(statusMessage: statusMessage);
+              }
+
+              if (displayLines.isEmpty && isMatchingTrack && needsAiChoice) {
+                return KaraokeAiModelPicker(
+                  audioPath: player.currentTrack!.path,
+                  lyrics: lyrics,
+                );
               }
 
               final isInstrumental = _isInstrumental(displayLines);

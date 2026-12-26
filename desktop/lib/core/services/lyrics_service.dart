@@ -28,6 +28,7 @@ class LyricsService extends ChangeNotifier {
   // siguiente tick del reproductor.
   Duration _lastPosition = Duration.zero;
   bool _isLoading = false;
+  bool _needsAiModelChoice = false;
   String _statusMessage = '';
   String? _sourceType; // 'online', 'hybrid', 'local_ai', 'local_file'
   String? _currentSource;
@@ -70,6 +71,9 @@ class LyricsService extends ChangeNotifier {
     }
   }
 
+  /// `true` si no hubo letra online y hay audio local: la UI ofrece elegir un modelo de IA.
+  bool get needsAiModelChoice => _needsAiModelChoice;
+
   /// Limpia las letras actuales
   void clear() {
     _activeRequestId++;
@@ -79,6 +83,7 @@ class LyricsService extends ChangeNotifier {
     _currentSource = _sourceType = _loadedAudioPath = _loadedArtist = _loadedTitle = null;
     _statusMessage = '';
     _isLoading = false;
+    _needsAiModelChoice = false;
     notifyListeners();
   }
 
@@ -100,6 +105,7 @@ class LyricsService extends ChangeNotifier {
     _currentIndex = -1;
     _lastPosition = Duration.zero;
     _sourceType = _currentSource = null;
+    _needsAiModelChoice = false;
     _isLoading = true;
     _statusMessage = 'Comprobando archivos .lrc locales...';
     notifyListeners();
@@ -146,14 +152,16 @@ class LyricsService extends ChangeNotifier {
 
     // 2. Si no existe en ningún archivo local, avisar y consultar proveedores online
     if (_activeRequestId != reqId) return;
-    _statusMessage = 'Consultando Fuente 1...';
+    _statusMessage = 'Consultando proveedores de letras online...';
     notifyListeners();
 
+    // Temporizador solo para que el estado no parezca congelado: hay 5 proveedores
+    // reales (LRCLIB, NetEase, Genius, Lyrist, Lyrics.ovh), no un contador de fuentes.
     final stageTimer = Timer.periodic(const Duration(milliseconds: 1400), (t) {
       if (!_isLoading || _activeRequestId != reqId) {
         t.cancel();
       } else {
-        _statusMessage = 'Consultando Fuente ${t.tick + 1}...';
+        _statusMessage = 'Consultando proveedores online (${(t.tick % 5) + 1}/5)...';
         notifyListeners();
       }
     });
@@ -177,6 +185,8 @@ class LyricsService extends ChangeNotifier {
         notifyListeners();
         return;
       } else {
+        // Sin letra online: la UI (Karaoke) deja elegir el modelo de IA local.
+        _needsAiModelChoice = audioPath.isNotEmpty && File(audioPath).existsSync();
         _lines = [];
         _currentIndex = -1;
         _sourceType = null;
@@ -237,12 +247,37 @@ class LyricsService extends ChangeNotifier {
     return true;
   }
 
+  /// Aplica el resultado de una tarea en segundo plano (Studio): la respuesta con
+  /// líneas si la trae; si no (la transcripción solo informa la ruta del `.lrc`
+  /// generado), relee ese archivo para reemplazar la letra vieja en pantalla.
+  Future<bool> applyTaskResult(Map<String, dynamic>? response, String? lrcPath) async {
+    if (response != null && applyResolvedResponse(response)) {
+      _needsAiModelChoice = false;
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    }
+    if (lrcPath == null || !File(lrcPath).existsSync()) return false;
+    final parsed = parseLrc(await File(lrcPath).readAsString());
+    if (parsed.isEmpty) return false;
+    _lines = parsed;
+    _currentIndex = lyricIndexForPosition(_lines, _lastPosition);
+    _sourceType = 'local_ai';
+    _currentSource = 'Whisper IA (Transcripción)';
+    _statusMessage = 'Letra transcrita con IA local';
+    _needsAiModelChoice = false;
+    _isLoading = false;
+    notifyListeners();
+    return true;
+  }
+
   /// Fuerza la regeneración de letras mediante Whisper local
   Future<bool> regenerateWithAI(String audioPath, {String model = 'small'}) async {
     // Si el usuario cambia de pista mientras la IA trabaja, `clear()` invalida
     // este reqId y el resultado se descarta (no se aplica ni se cachea).
     final reqId = ++_activeRequestId;
     _isLoading = true;
+    _needsAiModelChoice = false;
     _statusMessage = 'Transcribiendo audio con Faster-Whisper local ($model)...';
     notifyListeners();
 
@@ -262,6 +297,7 @@ class LyricsService extends ChangeNotifier {
     }
 
     _isLoading = false;
+    _needsAiModelChoice = audioPath.isNotEmpty && File(audioPath).existsSync();
     _statusMessage = 'Error al generar con IA local';
     notifyListeners();
     return false;

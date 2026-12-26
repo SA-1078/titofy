@@ -59,3 +59,10 @@ Future<Map<String, dynamic>?> pollStudioTask({
   if (lines is! List || lines.isEmpty) return null;
   return (lines: lines, response: response);
 }
+
+/// Ruta del `.lrc` que la tarea escribió (`result.output_path`), si la informa.
+String? studioTaskOutputPath(Map<String, dynamic> status) {
+  final result = status['result'];
+  final path = result is Map ? result['output_path'] : null;
+  return path is String && path.isNotEmpty ? path : null;
+}

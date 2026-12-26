@@ -53,7 +53,7 @@ abstract class TitofyBackendClient {
     String model = 'small',
     String language = 'es',
     String? outputPath,
-    bool wordMode = true,
+    bool wordMode = false,
   });
 
   /// Inicia Forced Alignment local en segundo plano.

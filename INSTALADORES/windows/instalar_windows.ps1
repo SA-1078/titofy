@@ -29,13 +29,36 @@ if (-not (Test-Path "$BundleSrc\desktop.exe")) {
     Pop-Location
 }
 
-# 2. Copiar bundle nativo autocontenido (Flutter + titofy_ffi.dll, sin Python)
+# 2. Copiar bundle nativo autocontenido (Flutter + titofy_ffi.dll)
 Write-Host "📦 Copiando archivos de Titofy a $InstallDir..." -ForegroundColor Green
 if (Test-Path $InstallDir) {
-    Remove-Item $InstallDir -Recurse -Force
+    # Se conserva backend\ (y su .venv) entre reinstalaciones: recrearlo descarga cientos de MB.
+    Get-ChildItem $InstallDir -Force | Where-Object { $_.Name -ne "backend" } | Remove-Item -Recurse -Force
 }
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item "$BundleSrc\*" -Destination $InstallDir -Recurse -Force
+
+# 2b. Motor de IA Python (opcional): backend\ junto al .exe + entorno virtual.
+# Sin Python se usa solo el motor Rust (modelo base). NO PROBADO en Windows todavía.
+Write-Host "🐍 Instalando motor de IA Python (opcional)..." -ForegroundColor Green
+$BackendDst = Join-Path $InstallDir "backend"
+robocopy (Join-Path $RepoDir "backend") $BackendDst /E /XD .venv __pycache__ logs lrc /NFL /NDL /NJH /NJS | Out-Null
+$Py = Get-Command python -ErrorAction SilentlyContinue
+if ($Py) {
+    $Venv = Join-Path $BackendDst ".venv"
+    $VenvPy = Join-Path $Venv "Scripts\python.exe"
+    if (-not (Test-Path $VenvPy)) { & python -m venv $Venv }
+    if (Test-Path $VenvPy) {
+        & $VenvPy -m pip install -q -r (Join-Path $BackendDst "requirements-ai.txt")
+        if ($LASTEXITCODE -ne 0) { Write-Host "⚠️ Falló la instalación de dependencias Python; se usará el motor Rust." -ForegroundColor Yellow }
+        elseif (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+            Write-Host "   GPU NVIDIA detectada: instalando librerías CUDA (~1.5 GB)..." -ForegroundColor Green
+            & $VenvPy -m pip install -q -r (Join-Path $BackendDst "requirements-cuda.txt")
+        }
+    }
+} else {
+    Write-Host "⚠️ Python no encontrado; Titofy usará el motor Rust. Instala Python 3.10+ (con Add to PATH) y repite para mejor calidad de IA." -ForegroundColor Yellow
+}
 
 # 3. Crear accesos directos
 Write-Host "🖥️ Creando accesos directos..." -ForegroundColor Green

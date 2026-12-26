@@ -59,6 +59,41 @@ class MusicTopChartsSection extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                if (library.searchQuery.trim().isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Quitar filtro de búsqueda y mostrar toda la biblioteca',
+                    child: InkWell(
+                      key: const ValueKey('clear-library-filter'),
+                      onTap: () => library.setSearchQuery(''),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: c.textMuted.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.filter_alt_rounded, size: 13, color: c.textSecondary),
+                            const SizedBox(width: 4),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 110),
+                              child: Text(
+                                '"${library.searchQuery.trim()}"',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.textSecondary),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.close_rounded, size: 13, color: c.textSecondary),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 if (isPlayingInLibrary) ...[
                   const SizedBox(width: 8),
                   Tooltip(

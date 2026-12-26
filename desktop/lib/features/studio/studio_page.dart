@@ -15,6 +15,7 @@ import 'widgets/studio_control_card.dart';
 import 'widgets/studio_responsive_row.dart';
 import 'widgets/studio_results_card.dart';
 import 'studio_helpers.dart';
+import 'studio_model_guard.dart';
 import 'studio_poll.dart';
 
 /// Estudio de Inteligencia Artificial para Transcripción y Alineación
@@ -153,6 +154,17 @@ class _StudioPageState extends State<StudioPage> with AutomaticKeepAliveClientMi
       }
     }
 
+    if (_selectedMode != 'online_only' &&
+        !await ensureStudioModelAvailable(context, api, _selectedModel)) {
+      if (!mounted) return;
+      setState(() {
+        _isProcessing = false;
+        _currentStatusText =
+            'El modelo ${_selectedModel.toUpperCase()} no está descargado. Descárgalo o elige otro.';
+      });
+      return;
+    }
+
     _runId++;
     setState(() {
       _isProcessing = true;
@@ -185,18 +197,9 @@ class _StudioPageState extends State<StudioPage> with AutomaticKeepAliveClientMi
           throw Exception('No se pudo iniciar la tarea de alineación en el backend');
         }
       } else {
-        String initialStatus;
-        if (_selectedMode == 'ai_only') {
-          initialStatus = 'Transcribiendo con Whisper IA Local...';
-        } else if (_selectedMode == 'online_only') {
-          initialStatus = 'Consultando Fuente 1...';
-        } else {
-          initialStatus = 'Buscando letra y calibrando con audio...';
-        }
-
         setState(() {
           _progressValue = 0.25;
-          _currentStatusText = initialStatus;
+          _currentStatusText = studioInitialStatus(_selectedMode);
         });
 
         Map<String, dynamic>? res;
@@ -316,8 +319,8 @@ class _StudioPageState extends State<StudioPage> with AutomaticKeepAliveClientMi
       }
     });
     final track = context.read<PlayerService>().currentTrack;
-    if (result != null && track != null && track.path == _selectedFilePath) {
-      context.read<LyricsService>().applyResolvedResponse(result.response);
+    if (track != null && track.path == _selectedFilePath) {
+      context.read<LyricsService>().applyTaskResult(result?.response, studioTaskOutputPath(done));
     }
   }
 
