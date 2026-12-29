@@ -116,7 +116,7 @@ class BackendE2E(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             wav = os.path.join(tmp, "tono.wav")
             _write_tone(wav)
-            _, task = _call("POST", "/subtitles", {"video_path": wav, "model": "small"})
+            _, task = _call("POST", "/subtitles", {"video_path": wav, "model": "small", "voice_filter": True})
             status = {}
             for _ in range(120):
                 _, status = _call("GET", f"/status/{task['task_id']}")

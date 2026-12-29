@@ -8,9 +8,16 @@ from typing import Callable
 
 from whisper_engine.loader import detect_device, load_whisper_model
 
-# Créditos que Whisper inventa en silencios (vistos en sus datos de entrenamiento)
-_FAKE = re.compile(r"amara\.org|subt[ií]tulos (realizados )?por la comunidad", re.IGNORECASE)
+# Frases que Whisper inventa sobre música o silencios (créditos y coletillas de YouTube)
+_FAKE = re.compile(
+    r"amara\.org|subt[ií]tulos (realizados )?por la comunidad|suscr[ií]bete al canal"
+    r"|^\W*suscr[ií]bete\W*$|^\W*gracias por ver(nos)?( el v[ií]deo)?\W*$|^\W*m[uú]sica\W*$",
+    re.IGNORECASE,
+)
 
+
+def is_fake(text: str) -> bool:
+    return bool(_FAKE.search(text.strip()))
 
 def transcribe_words(path: str, model_name: str, language: str | None,
                      words: list, on_progress: Callable[[float, float], None],
@@ -32,9 +39,11 @@ def transcribe_words(path: str, model_name: str, language: str | None,
         condition_on_previous_text=False,
         compression_ratio_threshold=2.4,
         beam_size=5,
+        # Sin filtro de voz, descarta lo "oído" en silencios largos (alucinaciones)
+        hallucination_silence_threshold=None if voice_filter else 2.0,
     )
     for seg in segments:
-        if not _FAKE.search(seg.text):
+        if not is_fake(seg.text):
             words.extend((w.start, w.end, w.word) for w in (seg.words or []))
         on_progress(seg.end, info.duration)
     return info.language

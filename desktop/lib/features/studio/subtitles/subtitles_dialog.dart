@@ -126,7 +126,7 @@ class SubtitlesDialog extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Filtro de voz'),
                   subtitle: const Text(
-                    'Desactívalo si es cantado o tiene música fuerte',
+                    'Menos frases inventadas, pero pierde diálogo sobre música',
                   ),
                   value: s.voiceFilter,
                   onChanged: s.running

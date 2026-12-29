@@ -15,7 +15,7 @@ class SubtitlesController extends ChangeNotifier {
   String model = 'small';
   String language = 'auto';
   SubtitleOutput output = SubtitleOutput.srt;
-  bool voiceFilter = true;
+  bool voiceFilter = false;
 
   bool running = false;
   double progress = 0;

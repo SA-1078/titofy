@@ -23,7 +23,7 @@ class SubtitlesRequest(BaseModel):
     model: str = "small"
     language: str = "auto"
     output: str = "srt"          # "srt" | "pista" | "quemar"
-    voice_filter: bool = True
+    voice_filter: bool = False
     srt_path: str | None = None  # montar un .srt ya revisado, sin transcribir
 
 

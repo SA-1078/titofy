@@ -34,8 +34,8 @@ def main(argv=None) -> int:
     ap.add_argument("video")
     ap.add_argument("--modelo", default="small", choices=["base", "small", "turbo"])
     ap.add_argument("--idioma", default="auto", help="es, en, pt... (por defecto lo detecta)")
-    ap.add_argument("--sin-filtro", action="store_true",
-                    help="desactiva el filtro de voz (videos cantados o con música fuerte)")
+    ap.add_argument("--con-filtro", action="store_true",
+                    help="filtro de voz: menos frases inventadas, pero pierde diálogo sobre música")
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--pista", action="store_true", help="subtítulos activables, sin recodificar")
     how.add_argument("--quemar", action="store_true", help="subtítulos fijos sobre la imagen")
@@ -53,7 +53,7 @@ def main(argv=None) -> int:
     try:
         detected = transcribe_words(args.video, args.modelo, language, words,
                                     show_progress(time.time()),
-                                    voice_filter=not args.sin_filtro)
+                                    voice_filter=args.con_filtro)
     except KeyboardInterrupt:
         partial = os.path.splitext(out)[0] + ".parcial.srt"
         write_srt(partial, build_cues(words))

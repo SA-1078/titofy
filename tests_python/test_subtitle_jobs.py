@@ -67,6 +67,16 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(calls, [("revisado.srt", True)])
         self.assertEqual(task.result["video_path"], "out.mp4")
 
+    def test_invented_phrases_are_filtered_but_real_ones_stay(self):
+        try:
+            from subtitles.engine import is_fake
+        except ImportError:
+            self.skipTest("requiere las dependencias del motor (backend/.venv)")
+        self.assertTrue(is_fake(" ¡Suscríbete al canal!"))
+        self.assertTrue(is_fake("Música"))
+        self.assertFalse(is_fake("Gracias."))
+        self.assertFalse(is_fake("Pon la música más alta."))
+
     def test_no_voice_is_an_error(self):
         task = make_task()
         jobs.run_job(task, self.video, "small", None, True, "srt", lambda *a: "es")
