@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/services/api_service.dart';
+import '../subtitles/subtitles_dialog.dart';
 
 class StudioHeader extends StatelessWidget {
   final ApiService api;
@@ -56,6 +57,12 @@ class StudioHeader extends StatelessWidget {
           ],
         ),
         const Spacer(),
+        OutlinedButton.icon(
+          onPressed: () => SubtitlesDialog.show(context, api),
+          icon: const Icon(Icons.subtitles_outlined, size: 18),
+          label: const Text('Subtítulos de video'),
+        ),
+        const SizedBox(width: 12),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(

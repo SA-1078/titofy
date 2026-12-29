@@ -22,8 +22,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          # Versión fijada: el glslc de los SDK más nuevos aborta con los shaders de whisper.cpp
+          # ("RoundingModeRTE execution mode must not be specified multiple times")
           $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
-          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/1.4.309.0/windows/VulkanSDK-1.4.309.0-Installer.exe"
           $proc = Start-Process -Wait -PassThru -FilePath $installer -ArgumentList "--accept-licenses", "--default-answer", "--confirm-command", "install"
           if ($proc.ExitCode -ne 0) {
             throw "Error instalando Vulkan SDK (exit code $($proc.ExitCode))"

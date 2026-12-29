@@ -89,7 +89,7 @@ class BackendE2E(unittest.TestCase):
         _, spec = _call("GET", "/openapi.json")
         expected = {"/align", "/config", "/health", "/lyrics/resolve", "/models", "/models/preload",
                     "/models/status/{model_name}", "/postprocess", "/shutdown", "/status/{task_id}",
-                    "/tasks", "/transcribe", "/youtube/download", "/youtube/playlist", "/youtube/stream"}
+                    "/tasks", "/transcribe", "/subtitles", "/subtitles/{task_id}/cancel", "/youtube/download", "/youtube/playlist", "/youtube/stream"}
         self.assertEqual(expected, set(spec["paths"]))
 
     def test_requests_without_valid_token_are_rejected_but_health_is_open(self):
@@ -109,6 +109,22 @@ class BackendE2E(unittest.TestCase):
         self.assertEqual(_call("GET", "/health", timeout=5)[0], 200)
         self.assertLess(time.time() - t0, 3, "el event loop quedó bloqueado por un endpoint pesado")
         t.join()
+
+    def test_subtitles_missing_video_and_silent_video(self):
+        self.assertEqual(_call("POST", "/subtitles", {"video_path": "/no/existe.mp4"})[0], 404)
+        self.assertEqual(_call("POST", "/subtitles/nada/cancel", {})[0], 404)
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = os.path.join(tmp, "tono.wav")
+            _write_tone(wav)
+            _, task = _call("POST", "/subtitles", {"video_path": wav, "model": "small"})
+            status = {}
+            for _ in range(120):
+                _, status = _call("GET", f"/status/{task['task_id']}")
+                if status["status"] in ("done", "error"):
+                    break
+                time.sleep(1)
+        self.assertEqual(status["status"], "error")
+        self.assertIn("voz", status["error"])
 
     def test_health_and_models_shape(self):
         code, health = _call("GET", "/health")

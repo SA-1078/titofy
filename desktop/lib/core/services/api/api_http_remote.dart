@@ -68,6 +68,10 @@ class ApiHttpRemote {
     throw Exception(_extractHttpError(res, 'Error al descargar audio'));
   }
 
+  Future<void> cancelSubtitles(String taskId) async {
+    await _post('/subtitles/$taskId/cancel', const <String, dynamic>{}, const Duration(seconds: 10));
+  }
+
   Future<String?> startTask(String path, Map<String, dynamic> payload, String label) async {
     try {
       final res = await _post(path, payload, const Duration(seconds: 15));

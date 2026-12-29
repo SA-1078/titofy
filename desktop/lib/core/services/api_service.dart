@@ -26,6 +26,7 @@ class ApiService extends ChangeNotifier implements TitofyBackendClient {
   late final ApiHttpRemote _http = ApiHttpRemote(_client, () => _baseUrl);
   TitofyNativeBridge? _native;
   final PythonAiEngine _py = PythonAiEngine(); // motor de IA opcional (híbrido)
+  PythonAiEngine get python => _py;
 
   bool _isOnline = false;
   final bool _isStartingBackend = false;

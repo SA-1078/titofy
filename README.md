@@ -112,6 +112,12 @@ Cada subida a GitHub genera los paquetes en la pestaña *Actions* → ejecución
 - **Linux:** `Titofy-Linux-vX-x64.tar.gz`. Descomprime, ejecuta `backend/instalar_ia.sh` una vez (necesita `python3 python3-venv`) y abre `desktop`.
 - **macOS:** `Titofy-macOS-vX.dmg`; para la IA Python ejecuta `Titofy.app/Contents/backend/instalar_ia.sh` una vez.
 
+### Subtítulos de video
+- **En la app:** IA Studio → *Subtítulos de video* → elige el archivo, el resultado (`.srt`, pista activable o fijos en la imagen) y pulsa *Generar*.
+- **En terminal:** `bash subtitular.sh` y arrastra el video.
+
+Necesita el motor de IA Python; para unir los subtítulos al video hace falta `ffmpeg`. Los archivos se crean junto al video y el original no se modifica.
+
 ### ¿Algo no funciona?
 | Síntoma | Solución |
 | :--- | :--- |
@@ -185,6 +191,9 @@ cd rust && cargo test --workspace
 
 # Dart / Flutter
 cd desktop && flutter analyze --no-pub --no-fatal-infos && flutter test --no-pub
+
+# Subtítulos (Python)
+python3 -m unittest discover -s tests_python
 
 # Punta a punta (arrancan el servidor Python real; se omiten sin backend/.venv)
 backend/.venv/bin/python -m unittest discover -s tests_e2e/backend -v

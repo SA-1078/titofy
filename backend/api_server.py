@@ -137,10 +137,12 @@ app.add_middleware(TokenMiddleware, token=load_or_create_token())
 from server.routes_tasks import router as tasks_router
 from server.routes_lyrics import router as lyrics_router
 from server.routes_models import router as models_router
+from server.routes_subtitles import router as subtitles_router
 
 app.include_router(tasks_router)
 app.include_router(lyrics_router)
 app.include_router(models_router)
+app.include_router(subtitles_router)
 
 
 if __name__ == "__main__":
