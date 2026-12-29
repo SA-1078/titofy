@@ -18,8 +18,13 @@ $RustDll = Join-Path $RepoDir "rust\target\release\titofy_ffi.dll"
 if (-not (Test-Path $RustDll)) {
     Write-Host "🦀 Compilando motor nativo Rust (titofy_ffi.dll con Vulkan)..." -ForegroundColor Yellow
     Push-Location (Join-Path $RepoDir "rust")
+    # Carpeta corta: la ruta por defecto supera MAX_PATH al compilar los shaders de Vulkan
+    $env:CARGO_TARGET_DIR = "C:\t"
     cargo build --release -p titofy-ffi --features vulkan
+    Remove-Item Env:CARGO_TARGET_DIR
     Pop-Location
+    New-Item -ItemType Directory -Force -Path (Split-Path $RustDll) | Out-Null
+    Copy-Item "C:\t\release\titofy_ffi.dll" $RustDll -Force
 }
 
 if (-not (Test-Path "$BundleSrc\desktop.exe")) {

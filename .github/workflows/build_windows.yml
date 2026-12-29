@@ -46,10 +46,18 @@ jobs:
           # `cargo` es un ejecutable nativo: un fallo suyo no detiene pwsh. Se captura su salida
           # y, si no aparece la DLL, se publica el motivo real como anotaciones del job.
           $ErrorActionPreference = "Continue"
+          # MAX_PATH: con la ruta por defecto, el subproyecto `vulkan-shaders-gen` de whisper.cpp
+          # supera los 260 caracteres (MSBuild: FTK1011). Se compila en una carpeta corta.
+          $env:CARGO_TARGET_DIR = "C:\t"
           Push-Location rust
           cargo build --release -p titofy-ffi --features vulkan 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\cargo-build.log"
           $cargoExit = $LASTEXITCODE
           Pop-Location
+          if (Test-Path "C:\t\release\titofy_ffi.dll") {
+            # Flutter (desktop/windows/CMakeLists.txt) la busca en rust\target\release
+            New-Item -ItemType Directory -Force -Path "rust\target\release" | Out-Null
+            Copy-Item "C:\t\release\titofy_ffi.dll" "rust\target\release\" -Force
+          }
           if (($cargoExit -ne 0) -or !(Test-Path "rust\target\release\titofy_ffi.dll")) {
             $log = @(Get-Content "$env:RUNNER_TEMP\cargo-build.log")
             # Contexto alrededor de cada "CMake Error" / "error C" / "FAILED" (el error real de whisper.cpp)
